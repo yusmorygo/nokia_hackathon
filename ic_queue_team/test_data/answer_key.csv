@@ -1,0 +1,56 @@
+﻿case_no;documents;label;expected_stage2;note
+1;2340000301 | 2340000302 | 2340000303 | 2340000304 | 2340000305 | 2340000306;recurring robot posting;no;same amount each month, booked by a robot
+2;2340000307 | 2340000308 | 2340000309 | 2340000310 | 2340000311 | 2340000312;recurring robot posting;no;same amount each month, booked by a robot
+3;2340000313 | 2340000314 | 2340000315 | 2340000316 | 2340000317 | 2340000318;recurring robot posting;no;same amount each month, booked by a robot
+4;2340000319 | 2340000320 | 2340000321 | 2340000322 | 2340000323 | 2340000324;recurring robot posting;no;same amount each month, booked by a robot
+5;2340000325 | 2340000326 | 2340000327 | 2340000328 | 2340000329 | 2340000330;recurring robot posting;no;same amount each month, booked by a robot
+6;2340000331 | 2340000332 | 2340000333 | 2340000334 | 2340000335 | 2340000336;recurring robot posting;no;same amount each month, booked by a robot
+7;2340000337 | 2340000338 | 2340000339 | 2340000340 | 2340000341 | 2340000342;recurring robot posting;no;same amount each month, booked by a robot
+8;2340000343 | 2340000344 | 2340000345 | 2340000346 | 2340000347 | 2340000348;recurring robot posting;no;same amount each month, booked by a robot
+9;2340000349 | 2340000350 | 2340000351 | 2340000352 | 2340000353 | 2340000354;recurring robot posting;no;same amount each month, booked by a robot
+10;2340000355 | 2340000356 | 2340000357 | 2340000358 | 2340000359 | 2340000360;recurring robot posting;no;same amount each month, booked by a robot
+11;2340000361 | 2340000362 | 2340000363 | 2340000364 | 2340000365 | 2340000366;recurring robot posting;no;same amount each month, booked by a robot
+12;2340000367 | 2340000368 | 2340000369 | 2340000370 | 2340000371 | 2340000372;recurring robot posting;no;same amount each month, booked by a robot
+13;2340000373 | 2340000374 | 2340000375 | 2340000376 | 2340000377 | 2340000378;recurring robot posting;no;same amount each month, booked by a robot
+14;2340000379 | 2340000380 | 2340000381 | 2340000382 | 2340000383 | 2340000384;recurring robot posting;no;same amount each month, booked by a robot
+15;2340000385 | 2340000386 | 2340000387 | 2340000388 | 2340000389 | 2340000390;recurring robot posting;no;same amount each month, booked by a robot
+16;2340000391 | 2340000392 | 2340000393 | 2340000394 | 2340000395 | 2340000396;recurring robot posting;no;same amount each month, booked by a robot
+17;2340000397 | 2340000398 | 2340000399 | 2340000400 | 2340000401 | 2340000402;recurring robot posting;no;same amount each month, booked by a robot
+18;2340000403 | 2340000404 | 2340000405 | 2340000406 | 2340000407 | 2340000408;recurring robot posting;no;same amount each month, booked by a robot
+19;2340000409 | 2340000410 | 2340000411 | 2340000412 | 2340000413 | 2340000414;recurring robot posting;no;same amount each month, booked by a robot
+20;2340000415 | 2340000416 | 2340000417 | 2340000418 | 2340000419 | 2340000420;recurring robot posting;no;same amount each month, booked by a robot
+21;2340000421 | 2340000422;real duplicate;yes;same amount, text and reference, 0 day(s) apart, same user
+22;2340000423 | 2340000424;real duplicate;yes;same amount, text and reference, 1 day(s) apart, different user
+23;2340000425 | 2340000426;real duplicate;yes;same amount, text and reference, 2 day(s) apart, same user
+24;2340000427 | 2340000428;real duplicate;yes;same amount, text and reference, 3 day(s) apart, different user
+25;2340000429 | 2340000430;real duplicate;yes;same amount, text and reference, 0 day(s) apart, same user
+26;2340000431 | 2340000432;real duplicate;yes;same amount, text and reference, 1 day(s) apart, different user
+27;2340000433 | 2340000434;real duplicate;yes;same amount, text and reference, 2 day(s) apart, same user
+28;2340000435 | 2340000436;real duplicate;yes;same amount, text and reference, 3 day(s) apart, different user
+29;2340000437 | 2340000438;real duplicate;yes;same amount, text and reference, 0 day(s) apart, same user
+30;2340000439 | 2340000440;real duplicate;yes;same amount, text and reference, 1 day(s) apart, different user
+31;2340000441 | 2340000442;real duplicate;yes;same amount, text and reference, 2 day(s) apart, same user
+32;2340000443 | 2340000444;real duplicate;yes;same amount, text and reference, 3 day(s) apart, different user
+33;2340000445 | 2340000446;ambiguous;not labelled;same amount, different text and users
+34;2340000447 | 2340000448;ambiguous;not labelled;same amount, different text and users
+35;2340000449 | 2340000450;ambiguous;not labelled;same amount, different text and users
+36;2340000451 | 2340000452;ambiguous;not labelled;same amount, different text and users
+37;2340000453 | 2340000454;ambiguous;not labelled;same amount, different text and users
+38;2340000455 | 2340000456;ambiguous;not labelled;same amount, different text and users
+39;2340000457 | 2340000458;ambiguous;not labelled;same amount, different text and users
+40;2340000459 | 2340000460;ambiguous;not labelled;same amount, different text and users
+41;2340000461 | 2340000462;ambiguous;not labelled;same amount, different text and users
+42;2340000463 | 2340000464;ambiguous;not labelled;same amount, different text and users
+43;2340000465 | 2340000466;same amount, 45-90 days apart;no;outside the 31-day window
+44;2340000467 | 2340000468;same amount, 45-90 days apart;no;outside the 31-day window
+45;2340000469 | 2340000470;same amount, 45-90 days apart;no;outside the 31-day window
+46;2340000471 | 2340000472;same amount, 45-90 days apart;no;outside the 31-day window
+47;2340000473 | 2340000474;same amount, 45-90 days apart;no;outside the 31-day window
+48;2340000475 | 2340000476;same amount, 45-90 days apart;no;outside the 31-day window
+49;2340000477 | 2340000478;same amount, 45-90 days apart;no;outside the 31-day window
+50;2340000479 | 2340000480;same amount, 45-90 days apart;no;outside the 31-day window
+51;2340000481 | 2340000482;same amount, 45-90 days apart;no;outside the 31-day window
+52;2340000483 | 2340000484;same amount, 45-90 days apart;no;outside the 31-day window
+53;2340000485;extract repeat;yes;identical row appears 3 times
+54;2340000486;extract repeat;yes;identical row appears 2 times
+55;2340000487;extract repeat;yes;identical row appears 2 times

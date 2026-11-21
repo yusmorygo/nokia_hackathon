@@ -1,0 +1,23 @@
+# Python virtual environments (any depth)
+.venv/
+venv/
+**/venv/
+**/.venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS
+.DS_Store
+
+# Environment / secrets
+.env
+.env.*
+**/.streamlit/secrets.toml
+
+# Local Streamlit / test caches (not source)
+.pytest_cache/
+**/ai_cache.json
+**/decisions.csv
