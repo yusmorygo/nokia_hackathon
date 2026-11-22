@@ -31,7 +31,7 @@ SCOPE_ALL = "All reconciliation checks"
 SCOPE_OPTIONS = (SCOPE_DUP, SCOPE_ALL)
 DEMO_KINDS = (rules.KIND_DUP, rules.KIND_REPEAT, rules.KIND_CROSS)
 
-st.set_page_config(page_title="Reconciliation check: 3 files", layout="wide")
+st.set_page_config(page_title="Reconciliation board", layout="wide")
 
 
 # Part of every cache key: after rules.py changes, data cached by the old code is not reused.
@@ -65,7 +65,7 @@ def describe_loaded(stats):
 
 def stop_for_source(message: str):
     """Leave the source picker on screen when the chosen workbook cannot be opened."""
-    st.title("Reconciliation check: Fixed Assets · Intercompany · Payroll")
+    st.title("Reconciliation board")
     st.error(message)
     st.caption("Use Change data source in the sidebar to upload other workbooks or open the training example.")
     st.stop()
@@ -84,7 +84,7 @@ def review_status(finding) -> str:
     if recorded:
         return f"Decided: {recorded}"
     if in_stage2(finding):
-        return "Needs review"
+        return "Reviewer Queue"
     if finding.needs_review:
         return f"High score · {checks[finding.finding_id]['suggested_verdict']}"
     return "Looks routine"
@@ -106,9 +106,9 @@ def finding_rows(findings, latest, ai_answers):
         "Partner": f.partner,
         "First posting": f.first_date,
         "Rule score": f.score,
-        "Check verdict": checks[f.finding_id]["suggested_verdict"],
+        "Check decision": checks[f.finding_id]["suggested_verdict"],
         "AI explained": f.finding_id in ai_answers,
-        "Verdict": latest.get(f.finding_id, {}).get("verdict", ""),
+        "Decision": latest.get(f.finding_id, {}).get("verdict", ""),
     } for f in findings]
 
 
@@ -204,7 +204,7 @@ AI_ACTIONS = (
     "Record the check verdict for every row",
     "Summary, scan and record",
 )
-AI_SCOPES = ("Needs review, current filters", "All findings, current filters")
+AI_SCOPES = ("Reviewer Queue (Stage 2), current filters", "Potential matches (Stage 1), current filters")
 
 
 def ask_ai(findings, label):
@@ -265,12 +265,12 @@ def render_queue(findings, tab_key):
     if selected:
         with st.form(key=f"bulk-{tab_key}", clear_on_submit=True):
             st.markdown(f"**One decision for the {len(selected)} selected finding(s)**")
-            verdict = st.radio("Verdict", rules.VERDICTS, horizontal=True, index=None,
+            verdict = st.radio("Decision", rules.VERDICTS, horizontal=True, index=None,
                                key=f"bulk-verdict-{tab_key}")
             comment = st.text_input("Comment (same for all)", key=f"bulk-comment-{tab_key}")
-            if st.form_submit_button("Save for all selected"):
+            if st.form_submit_button("Save decision"):
                 if verdict is None:
-                    st.error("Pick a verdict first.")
+                    st.error("Pick a decision first.")
                 else:
                     record_verdicts(selected, verdict, comment)
 
@@ -297,6 +297,7 @@ def render_detail(finding, tab_key):
     with st.expander(f"Why this case was flagged · {finding.score} points", expanded=False):
         st.caption(f"A score of {rules.REVIEW_THRESHOLD} or more sets the priority for manual review.")
         st.markdown("\n".join(f"- {reason}" for reason in finding.reasons))
+    st.caption(f"**User:** `{finding.prepared_by or 'unknown'}`")
 
     # API only here: opening the page, changing filters or picking another case must not call OpenAI.
     if st.button("Explain this case", key=f"ask-one-{tab_key}-{finding.finding_id}",
@@ -437,24 +438,24 @@ ai_answers = {fid: {**answer, **checks[fid]}
 # ---------------------------------------------------------------- summary
 
 book_name, sheet_list = describe_loaded(stats)
-st.title("Reconciliation check: Fixed Assets · Intercompany · Payroll")
+st.title("Reconciliation board")
 st.markdown(f"**Active workbook:** {book_name}")
 st.markdown(f"**Sheets read:** {sheet_list}")
-st.caption(f"Check scope: **{check_scope}**. All findings lists every candidate in that scope. "
-           "Needs review keeps the ones a person really has to check, with the reasons. "
+st.caption(f"Check scope: **{check_scope}**. Potential matches (Stage 1) lists every candidate in that scope. "
+           "Reviewer Queue (Stage 2) keeps the ones a person really has to check, with the reasons. "
            "AI gives an optional second opinion. Nothing is changed in the data.")
 for level, text in st.session_state.pop("flash", []):
     getattr(st, level)(text)
 
 cols = st.columns(4)
 cols[0].metric("Lines checked", f"{len(lines):,}")
-cols[1].metric("All findings", f"{len(findings):,}")
-cols[2].metric("Needs review", f"{len(stage2):,}")
+cols[1].metric("Potential matches (Stage 1)", f"{len(findings):,}")
+cols[2].metric("Reviewer Queue (Stage 2)", f"{len(stage2):,}")
 cols[3].metric("Decided", f"{sum(1 for f in stage2 if f.finding_id in latest):,} / {len(stage2):,}")
 
 money = ai_review.exposure(open_items)
-with st.expander("Where the money is", expanded=True):
-    st.caption("Needs-review findings without a verdict yet, summed by currency. Duplicates and open pairs "
+with st.expander("Currency distribution", expanded=True):
+    st.caption("Reviewer Queue findings without a decision yet, summed by currency. Duplicates and open pairs "
                "count the line amount; aged balances and FX valuations count the size of their net balance. "
                "This is what a person still has to check, not an account balance.")
     if money["amount_needing_review"]:
@@ -466,9 +467,9 @@ with st.expander("Where the money is", expanded=True):
     else:
         st.caption("Nothing left to check in the current filters.")
     verdicts = ", ".join(f"{name}: {count}" for name, count in sorted(money["by_verdict"].items()))
-    st.caption("Check verdicts: " + (verdicts or "none") + ". The checks set these before any AI call.")
+    st.caption("Check decisions: " + (verdicts or "none") + ". The checks set these before any AI call.")
 
-with st.expander("What was loaded and what each check means"):
+with st.expander("Review summary"):
     st.dataframe([{**s, "dropped": s["rows"] - s["used"]} for s in stats], hide_index=True)
     st.caption("Dropped rows have no amount in document currency or no document number (for example a "
                "totals row). FX valuation postings (SAPF100) have no document-currency amount but are kept "
@@ -476,8 +477,8 @@ with st.expander("What was loaded and what each check means"):
     st.dataframe(rules.summarize(findings), hide_index=True)
     for kind in scope_kinds:
         st.markdown(f"- **{kind}**: {rules.KIND_RULES[kind]}")
-    st.markdown(f"- **Needs review**: rule score {rules.REVIEW_THRESHOLD} or more, and the check "
-                "verdict still asks for a person. Each finding lists the points that made up its score.")
+    st.markdown(f"- **Reviewer Queue (Stage 2)**: rule score {rules.REVIEW_THRESHOLD} or more, and the check "
+                "decision still asks for a person. Each finding lists the points that made up its score.")
 
 def record_check_verdicts(targets, answers):
     """Write the check verdict for every row that does not have one yet.
@@ -548,10 +549,10 @@ def run_ai_job(action, targets):
     st.rerun()
 
 
-st.subheader("AI job")
+st.subheader("AI Assistant")
 st.caption("Nothing is sent until you press Run. Summary covers the whole selection and asks the model "
            "which large case to open first. Scan writes an explanation for every selected row. "
-           "Record saves the confident check verdicts into the decision log under your name; "
+           "Record saves the confident check decisions into the decision log under your name; "
            "unclear rows stay open for a person. Summary and scan send only the columns chosen in the sidebar.")
 job_action, job_scope, job_run = st.columns([2, 2, 1])
 ai_action = job_action.selectbox("What should the AI do", AI_ACTIONS)
@@ -562,7 +563,7 @@ job_run.caption(f"{len(job_targets):,} rows")
 if job_run.button("Run", disabled=needs_model and not ai_settings_ready()):
     run_ai_job(ai_action, job_targets)
 if needs_model and not ai_settings_ready():
-    st.caption("Turn on AI in the sidebar to run a summary or a scan. Recording verdicts works without it.")
+    st.caption("Turn on AI in the sidebar to run a summary or a scan. Recording decisions works without it.")
 briefing = st.session_state.get("briefing")
 if briefing:
     st.info(briefing.get("summary", ""))
@@ -572,18 +573,18 @@ if briefing:
         st.markdown(f"**{theme['title']}** — {theme['amount_note']}\n\n"
                     f"{theme['action']}\n\n`{', '.join(theme['finding_ids'])}`")
     st.caption(f"Model: {briefing.get('model', '')}. Made for: {briefing.get('scope', 'earlier selection')}. "
-               "Verdicts stay with the checks.")
+               "Decisions stay with the checks.")
 
-VIEWS = ("Needs review", "All findings", "Risk by account", "Decision log")
+VIEWS = ("Reviewer Queue (Stage 2)", "Potential matches (Stage 1)", "Risk by account", "Decision log")
 # A keyed control instead of st.tabs: tabs jump back to the first tab when the page reruns
-# (ticking a row, saving a verdict), and they build every tab on each run.
+# (ticking a row, saving a decision), and they build every tab on each run.
 st.divider()
 view = st.segmented_control("View", VIEWS, default=VIEWS[0], key="view", label_visibility="collapsed")
 if view is None:   # clicking the selected option again clears it
     view = VIEWS[0]
 
 if view == VIEWS[1]:
-    st.caption(f"{len(findings):,} findings in the current scope, highest rule score first.")
+    st.caption(f"{len(findings):,} potential matches in the current scope, highest rule score first.")
     render_queue(findings, "all")
 
 if view == VIEWS[0]:
