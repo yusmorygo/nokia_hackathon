@@ -15,6 +15,7 @@ from pathlib import Path
 import streamlit as st
 
 import ai_review
+import review_export
 import rules
 
 APP_DIR = Path(__file__).resolve().parent
@@ -78,43 +79,9 @@ def risk_tables(_lines, _findings, cache_key: str):
     return rules.account_risk(_lines, _findings, unusual), unusual
 
 
-def review_status(finding) -> str:
-    """Short status for the first-screen table."""
-    recorded = latest.get(finding.finding_id, {}).get("verdict", "")
-    if recorded:
-        return f"Decided: {recorded}"
-    if in_stage2(finding):
-        return "Reviewer Queue"
-    if finding.needs_review:
-        return f"High score · {checks[finding.finding_id]['suggested_verdict']}"
-    return "Looks routine"
-
-
-def finding_rows(findings, latest, ai_answers):
-    return [{
-        "Reason for review": f.kind,
-        "Amount": f.amount,
-        "Currency": f.currency,
-        "Number of source rows": f.line_count,
-        "Review status": review_status(f),
-        "ID": f.finding_id,
-        "Working group": f.working_group,
-        "ERP": f.erp,
-        "Company": f.company,
-        "Account": f.account,
-        "Account description": f.account_name,
-        "Partner": f.partner,
-        "First posting": f.first_date,
-        "Rule score": f.score,
-        "Check decision": checks[f.finding_id]["suggested_verdict"],
-        "AI explained": f.finding_id in ai_answers,
-        "Decision": latest.get(f.finding_id, {}).get("verdict", ""),
-    } for f in findings]
-
-
 def in_stage2(finding) -> bool:
     """Rule score over the threshold, and the check verdict says a person is needed."""
-    return finding.needs_review and checks[finding.finding_id]["needs_human_review"]
+    return review_export.in_review_queue(finding, checks)
 
 
 VERDICT_ORDER = {"real duplicate": 0, "data issue": 1, "action needed": 2, "unclear": 3, "legitimate": 4}
@@ -247,17 +214,41 @@ def record_verdicts(findings, verdict, comment):
     st.rerun()
 
 
-def render_queue(findings, tab_key):
-    """Table, bulk decision and detail for one stage."""
-    if not findings:
+def render_queue(findings, tab_key, report_findings=None):
+    """Table, bulk decision and detail for one stage.
+
+    report_findings is the Excel population. On the reviewer queue that is the
+    list before the Show control, so "Not decided yet" still exports cases that
+    already have a saved decision. Sidebar filters are already applied to it.
+    """
+    if report_findings is None:
+        report_findings = findings
+    if not findings and not report_findings:
         st.info("Nothing matches the current filters.")
         return
-    st.caption("Each case groups the source rows you should check together.")
+    toolbar = st.columns([5, 2], vertical_alignment="center")
+    if findings:
+        toolbar[0].caption("Each case groups the source rows you should check together.")
+    else:
+        toolbar[0].caption("Nothing is listed in this view. The Excel file still includes "
+                           "every case in the current filters, including reviewed ones.")
+    toolbar[1].download_button(
+        review_export.BUTTON_LABEL,
+        data=review_export.to_xlsx(review_export.report_rows(
+            report_findings, latest, ai_answers, checks)),
+        file_name=review_export.XLSX_NAME,
+        mime=review_export.XLSX_MIME,
+        help="Current working group, ERP and check filters. Cases that already have a decision are included.",
+        key=f"review-xlsx-{tab_key}",
+    )
+    if not findings:
+        return
     # The selection is a list of row positions. Keying the table by its content resets the
     # selection whenever the rows change, so a position never points at a different finding.
     content = hashlib.sha1("|".join(f.finding_id for f in findings).encode()).hexdigest()[:10]
-    picked, clicked = selectable_table(finding_rows(findings, latest, ai_answers),
-                                       key=f"table-{tab_key}-{content}")
+    picked, clicked = selectable_table(
+        review_export.finding_rows(findings, latest, ai_answers, checks),
+        key=f"table-{tab_key}-{content}")
     selected = [findings[i] for i in picked if i < len(findings)]
     st.caption("Tick rows to select them. The last ticked row opens below; "
                "selected rows can get one decision together.")
@@ -422,11 +413,12 @@ ai_cache = ai_review.AiCache(AI_CACHE_PATH)
 decisions = rules.read_decisions(DECISIONS_PATH)
 latest = rules.latest_verdicts(decisions)
 
-findings = [f for f in all_findings
-            if f.kind in scope_kinds
-            and f.kind in pick_kinds
-            and f.erp in pick_erps
-            and any(g in pick_groups for g in f.working_group.split(" + "))]
+findings = review_export.cases_matching_filters(
+    all_findings,
+    kinds=[kind for kind in pick_kinds if kind in scope_kinds],
+    erps=pick_erps,
+    groups=pick_groups,
+)
 # One check verdict per finding, computed once per page run and used by every table and button.
 checks = {f.finding_id: ai_review.decide(f) for f in findings}
 stage2 = sorted((f for f in findings if in_stage2(f)), key=review_order)
@@ -600,7 +592,9 @@ if view == VIEWS[0]:
     st.caption(f"{len(shown):,} shown, {len(open_items):,} of {len(stage2):,} still open. Order: "
                + ", ".join(f"{v} ({counts[v]})" for v in sorted(counts, key=lambda v: VERDICT_ORDER.get(v, 9)))
                + "; within each, highest rule score first.")
-    render_queue(shown, "needs")
+    # Show ("Not decided yet" and the other modes) only changes the table.
+    # The workbook keeps every queue case in the current data and check filters.
+    render_queue(shown, "needs", report_findings=stage2)
 
 if view == VIEWS[2]:
     risk_rows, unusual = risk_tables(lines, all_findings, data_key)
