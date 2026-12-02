@@ -283,6 +283,12 @@ def to_line(record: dict, group: str, erp: str, file_name: str) -> Optional[dict
     ageing = to_float(_pick(record, ALIASES["ageing_days"]))
     kind = account_type(_pick(record, ALIASES["account_type"]))
     user = get("User Name")
+    # A sheet without a clearing column (P10) is not the same as a blank clearing document.
+    clearing_column = any(name in record for name in ALIASES["clearing"])
+    if "Valuated amount" in record:
+        valuated_amount = to_float(record.get("Valuated amount"))
+    else:
+        valuated_amount = None
     raw = "\x1f".join(f"{k}={str(v).strip()}" for k, v in sorted(record.items()) if k != "row")
     return {
         "uid": f"{group}|{erp}|{record.get('row')}",
@@ -310,9 +316,12 @@ def to_line(record: dict, group: str, erp: str, file_name: str) -> Optional[dict
         "text": get("Text"),
         "header_text": get("Doc.Header Text"),
         "reference": get("Reference"),
+        "reference_key": get("Reference Key"),
         "assignment": get("Assignment"),
         "partner": _pick(record, ALIASES["partner"]),
         "clearing_doc": _pick(record, ALIASES["clearing"]),
+        "clearing_column": clearing_column,
+        "valuated_amount": valuated_amount,
         "reversal": get("Reversal"),
         "account_type": kind,
         "ageing_days": ageing,

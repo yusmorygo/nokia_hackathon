@@ -17,6 +17,7 @@ import streamlit as st
 import ai_review
 import review_export
 import rules
+import transaction_risk
 
 APP_DIR = Path(__file__).resolve().parent
 # Beside this file, not the shell's current directory: `streamlit run` works from any folder and on Streamlit Cloud.
@@ -34,9 +35,25 @@ DEMO_KINDS = (rules.KIND_DUP, rules.KIND_REPEAT, rules.KIND_CROSS)
 
 st.set_page_config(page_title="Reconciliation board", layout="wide")
 
+# PDF style on the existing Streamlit shell: light canvas, Nokia blue, Inter when the browser can load it.
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+html, body, [class*="css"] { font-family: Inter, "Segoe UI", sans-serif; }
+[data-testid="stAppViewContainer"] { background: #F5F7FA; color: #1F2937; }
+[data-testid="stHeader"] { background: #FFFFFF; }
+[data-testid="stSidebar"] { background: #FFFFFF; }
+div[data-testid="stMetric"] {
+    background: #FFFFFF; border-radius: 16px; padding: 12px 16px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+</style>
+""", unsafe_allow_html=True)
 
-# Part of every cache key: after rules.py changes, data cached by the old code is not reused.
+
+# Part of every cache key: after rules.py or the transaction score changes, old results are not reused.
 CODE_STAMP = Path(rules.__file__).stat().st_mtime
+TX_STAMP = Path(transaction_risk.__file__).stat().st_mtime
 
 
 @st.cache_resource(show_spinner="Reading the workbooks and running the checks...")
@@ -77,6 +94,12 @@ def risk_tables(_lines, _findings, cache_key: str):
     # Underscored arguments are not hashed by Streamlit; cache_key identifies the data instead.
     unusual = rules.unusual_lines([line for line in _lines if line["amount"]])
     return rules.account_risk(_lines, _findings, unusual), unusual
+
+
+@st.cache_resource(show_spinner="Scoring every posting...")
+def investigation_queue(_lines, cache_key: str):
+    # cache_key identifies the workbook; the lines themselves are not hashed.
+    return transaction_risk.score_all(_lines)
 
 
 def in_stage2(finding) -> bool:
@@ -443,50 +466,115 @@ open_items = [f for f in stage2 if f.finding_id not in latest]
 ai_answers = {fid: {**answer, **checks[fid]}
               for fid, answer in ai_review.latest_for(ai_cache, list(checks)).items()}
 
+# ---------------------------------------------------------------- investigation queue
+
+CATEGORY_COLORS = {
+    "Low": ("#DCFCE7", "#166534"),
+    "Medium": ("#FFEDD5", "#C2410C"),
+    "High": ("#FEF3C7", "#92400E"),
+    "Critical": ("#FEE2E2", "#B91C1C"),
+}
+
+
+def queue_table(items):
+    """Short list: priority, who and where, amount, and the two strongest reasons."""
+    rows = []
+    for item in items:
+        line = item.line
+        rows.append({
+            "Priority": transaction_risk.priority_label(item),
+            "Company / account": f"{line['company']} · {line['account']}",
+            "Amount / currency": f"{line['amount']:,.2f} {line['currency']}",
+            "Reason 1": item.reasons[0],
+            "Reason 2": item.reasons[1],
+        })
+    return rows
+
+
+def render_transaction(item):
+    """Full specification fields, Excel source, and the five component scores."""
+    line = item.line
+    background, foreground = CATEGORY_COLORS[item.category]
+    label = transaction_risk.priority_label(item)
+    st.markdown(
+        f"<span style='background:{background};color:{foreground};border-radius:999px;"
+        f"padding:4px 12px;font-weight:600;'>{label}</span>",
+        unsafe_allow_html=True,
+    )
+    if item.missing_fields:
+        st.caption("Confirmed points are shown above. These factors can still raise the score: "
+                   + ", ".join(item.missing_fields))
+    left, right = st.columns(2)
+    ageing = "—" if line.get("ageing_days") is None else f"{line['ageing_days']:g}"
+    valuated = "—" if line.get("valuated_amount") is None else f"{line['valuated_amount']:,.2f}"
+    left.markdown(
+        f"**Risk Score:** {item.score} / 100  \n"
+        f"**CoCd:** {line['company']}  \n"
+        f"**Account:** {line['account']} {line.get('account_name', '')}  \n"
+        f"**Amount:** {line['amount']:,.2f}  \n"
+        f"**Currency:** {line['currency'] or '—'}  \n"
+        f"**Valuated amount:** {valuated}  \n"
+        f"**Ageing:** {ageing}")
+    right.markdown(
+        f"**User Name:** {line.get('user') or '—'}  \n"
+        f"**Reference Key:** {line.get('reference_key') or '—'}  \n"
+        f"**Reference:** {line.get('reference') or '—'}  \n"
+        f"**Text Description:** {line.get('text') or line.get('header_text') or '—'}  \n"
+        f"**Excel file:** {line.get('file') or '—'}  \n"
+        f"**Excel sheet:** {line.get('erp') or '—'}  \n"
+        f"**Excel row:** {line.get('row') or '—'}")
+    st.markdown("**Risk Drivers**")
+    for driver in item.drivers:
+        st.markdown(f"- {driver}")
+    st.markdown("**Score breakdown**")
+    st.dataframe([{
+        "Component": part.name,
+        "Points": f"{part.points} / {part.ceiling}",
+        "Source value": part.source,
+        "Status": f"Needs more data: {part.missing}" if part.needs_data else "Confirmed",
+    } for part in item.parts], hide_index=True)
+    st.markdown(f"**Recommended Action:** {item.action}")
+
+
+def render_investigation(items):
+    """Category filter and the priority list. The first row opens until another is chosen."""
+    counts = Counter(item.category for item in items)
+    incomplete = sum(1 for item in items if not item.complete)
+    choice = st.radio("Category", ("All", "Critical", "High", "Medium", "Low"),
+                      horizontal=True, key="tx-category")
+    shown = items if choice == "All" else [item for item in items if item.category == choice]
+    st.caption(
+        f"{len(shown):,} postings, highest Transaction Risk Score first. "
+        + ", ".join(f"{name} {counts[name]:,}" for name in ("Critical", "High", "Medium", "Low"))
+        + f". Needs more data on {incomplete:,} posting(s). "
+        f"Amount uses a mean only when at least {transaction_risk.MIN_AMOUNT_SAMPLE} comparable postings exist.")
+    if not shown:
+        st.info("Nothing matches the current filters.")
+        return
+    content = hashlib.sha1("|".join(item.line["uid"] for item in shown).encode()).hexdigest()[:10]
+    _picked, clicked = selectable_table(queue_table(shown), key=f"tx-{choice}-{content}")
+    choice_key = f"tx-open-{choice}"
+    if clicked is not None and clicked < len(shown):
+        st.session_state[choice_key] = clicked
+    index = st.session_state.get(choice_key, 0)
+    if not isinstance(index, int) or index >= len(shown):
+        index = 0
+    render_transaction(shown[index])
+    with st.expander("Criteria the team still needs to confirm"):
+        st.caption("These components stay at the confirmed points only. The score is marked incomplete "
+                   "where a definition or a field is missing.")
+        for question in transaction_risk.TEAM_QUESTIONS:
+            st.markdown(f"- {question}")
+
+
 # ---------------------------------------------------------------- summary
 
 book_name, sheet_list = describe_loaded(stats)
 st.title("Reconciliation board")
 st.markdown(f"**Active workbook:** {book_name}")
 st.markdown(f"**Sheets read:** {sheet_list}")
-st.caption(f"Check scope: **{check_scope}**. Potential matches (Stage 1) lists every candidate in that scope. "
-           "Reviewer Queue (Stage 2) keeps the ones a person really has to check, with the reasons. "
-           "AI gives an optional second opinion. Nothing is changed in the data.")
 for level, text in st.session_state.pop("flash", []):
     getattr(st, level)(text)
-
-cols = st.columns(4)
-cols[0].metric("Lines checked", f"{len(lines):,}")
-cols[1].metric("Potential matches (Stage 1)", f"{len(findings):,}")
-cols[2].metric("Reviewer Queue (Stage 2)", f"{len(stage2):,}")
-cols[3].metric("Decided", f"{sum(1 for f in stage2 if f.finding_id in latest):,} / {len(stage2):,}")
-
-money = ai_review.exposure(open_items)
-with st.expander("Currency distribution", expanded=True):
-    st.caption("Reviewer Queue findings without a decision yet, summed by currency. Duplicates and open pairs "
-               "count the line amount; aged balances and FX valuations count the size of their net balance. "
-               "This is what a person still has to check, not an account balance.")
-    if money["amount_needing_review"]:
-        st.dataframe(
-            [{"Currency": currency, "Amount still to check": amount}
-             for currency, amount in money["amount_needing_review"].items()],
-            hide_index=True,
-            column_config={"Amount still to check": st.column_config.NumberColumn(format=MONEY)})
-    else:
-        st.caption("Nothing left to check in the current filters.")
-    verdicts = ", ".join(f"{name}: {count}" for name, count in sorted(money["by_verdict"].items()))
-    st.caption("Check decisions: " + (verdicts or "none") + ". The checks set these before any AI call.")
-
-with st.expander("Review summary"):
-    st.dataframe([{**s, "dropped": s["rows"] - s["used"]} for s in stats], hide_index=True)
-    st.caption("Dropped rows have no amount in document currency or no document number (for example a "
-               "totals row). FX valuation postings (SAPF100) have no document-currency amount but are kept "
-               "for the valuation check only.")
-    st.dataframe(rules.summarize(findings), hide_index=True)
-    for kind in scope_kinds:
-        st.markdown(f"- **{kind}**: {rules.KIND_RULES[kind]}")
-    st.markdown(f"- **Reviewer Queue (Stage 2)**: rule score {rules.REVIEW_THRESHOLD} or more, and the check "
-                "decision still asks for a person. Each finding lists the points that made up its score.")
 
 def record_check_verdicts(targets, answers):
     """Write the check verdict for every row that does not have one yet.
@@ -557,45 +645,29 @@ def run_ai_job(action, targets):
     st.rerun()
 
 
-st.subheader("AI Assistant")
-st.caption("Nothing is sent until you press Run. Summary covers the whole selection and asks the model "
-           "which large case to open first. Scan writes an explanation for every selected row. "
-           "Record saves the confident check decisions into the decision log under your name; "
-           "unclear rows stay open for a person. Summary and scan send only the columns chosen in the sidebar.")
-job_action, job_scope, job_run = st.columns([2, 2, 1])
-ai_action = job_action.selectbox("What should the AI do", AI_ACTIONS)
-ai_scope = job_scope.selectbox("Which rows", AI_SCOPES)
-job_targets = stage2 if ai_scope == AI_SCOPES[0] else findings
-needs_model = ai_action != "Record the check verdict for every row"
-job_run.caption(f"{len(job_targets):,} rows")
-if job_run.button("Run", disabled=needs_model and not ai_settings_ready()):
-    run_ai_job(ai_action, job_targets)
-if needs_model and not ai_settings_ready():
-    st.caption("Turn on AI in the sidebar to run a summary or a scan. Recording decisions works without it.")
-briefing = st.session_state.get("briefing")
-if briefing:
-    st.info(briefing.get("summary", ""))
-    if briefing.get("do_first"):
-        st.markdown(f"**Open first:** `{briefing['do_first']}`")
-    for theme in briefing.get("themes", []):
-        st.markdown(f"**{theme['title']}** — {theme['amount_note']}\n\n"
-                    f"{theme['action']}\n\n`{', '.join(theme['finding_ids'])}`")
-    st.caption(f"Model: {briefing.get('model', '')}. Made for: {briefing.get('scope', 'earlier selection')}. "
-               "Decisions stay with the checks.")
-
-VIEWS = ("Reviewer Queue (Stage 2)", "Potential matches (Stage 1)", "Risk by account", "Decision log")
+VIEWS = (
+    "Investigation Queue",
+    "Reviewer Queue (Stage 2)",
+    "Potential matches (Stage 1)",
+    "Risk by account",
+    "Decision log",
+)
 # A keyed control instead of st.tabs: tabs jump back to the first tab when the page reruns
 # (ticking a row, saving a decision), and they build every tab on each run.
-st.divider()
 view = st.segmented_control("View", VIEWS, default=VIEWS[0], key="view", label_visibility="collapsed")
 if view is None:   # clicking the selected option again clears it
     view = VIEWS[0]
 
-if view == VIEWS[1]:
+if view == VIEWS[0]:
+    queue_lines = [line for line in lines
+                   if line["working_group"] in pick_groups and line["erp"] in pick_erps]
+    render_investigation(investigation_queue(queue_lines, f"{data_key}|{TX_STAMP}"))
+
+if view == VIEWS[2]:
     st.caption(f"{len(findings):,} potential matches in the current scope, highest rule score first.")
     render_queue(findings, "all")
 
-if view == VIEWS[0]:
+if view == VIEWS[1]:
     show = st.radio("Show", ("Not decided yet", "All", "Decided", "AI not asked yet"), horizontal=True,
                     key="needs-review-show")
     shown = {
@@ -612,7 +684,7 @@ if view == VIEWS[0]:
     # The workbook keeps every queue case in the current data and check filters.
     render_queue(shown, "needs", report_findings=stage2)
 
-if view == VIEWS[2]:
+if view == VIEWS[3]:
     risk_rows, unusual = risk_tables(lines, all_findings, data_key)
     shown_risk = [r for r in risk_rows if r["Working group"] in pick_groups and r["ERP"] in pick_erps]
     st.caption("Risk score 0-100 per company and account. Weights: "
@@ -639,7 +711,7 @@ if view == VIEWS[2]:
     st.dataframe(unusual_rows, hide_index=True,
                  column_config={"Amount": st.column_config.NumberColumn(format=MONEY)})
 
-if view == VIEWS[3]:
+if view == VIEWS[4]:
     st.caption(f"Saved in {DECISIONS_PATH}. Deleting a decision removes its comment from the Excel report.")
     if decisions:
         st.dataframe(decisions, hide_index=True)
@@ -659,3 +731,65 @@ if view == VIEWS[3]:
             st.rerun()
     else:
         st.caption("No decisions yet.")
+
+money = ai_review.exposure(open_items)
+with st.expander("Currency distribution"):
+    st.caption("Reviewer Queue findings without a decision yet, summed by currency. Duplicates and open pairs "
+               "count the line amount; aged balances and FX valuations count the size of their net balance. "
+               "This is what a person still has to check, not an account balance.")
+    if money["amount_needing_review"]:
+        st.dataframe(
+            [{"Currency": currency, "Amount still to check": amount}
+             for currency, amount in money["amount_needing_review"].items()],
+            hide_index=True,
+            column_config={"Amount still to check": st.column_config.NumberColumn(format=MONEY)})
+    else:
+        st.caption("Nothing left to check in the current filters.")
+    verdicts = ", ".join(f"{name}: {count}" for name, count in sorted(money["by_verdict"].items()))
+    st.caption("Check decisions: " + (verdicts or "none") + ". The checks set these before any AI call.")
+
+with st.expander("Reconciliation totals"):
+    totals = st.columns(4)
+    totals[0].metric("Lines checked", f"{len(lines):,}")
+    totals[1].metric("Potential matches (Stage 1)", f"{len(findings):,}")
+    totals[2].metric("Reviewer Queue (Stage 2)", f"{len(stage2):,}")
+    totals[3].metric("Decided", f"{sum(1 for f in stage2 if f.finding_id in latest):,} / {len(stage2):,}")
+    st.caption(f"Check scope: **{check_scope}**. Potential matches list every candidate in that scope. "
+               "Reviewer Queue keeps the ones a person really has to check. "
+               "The Investigation Queue above is a separate priority score per posting.")
+    st.dataframe([{**s, "dropped": s["rows"] - s["used"]} for s in stats], hide_index=True)
+    st.caption("Dropped rows have no amount in document currency or no document number (for example a "
+               "totals row). FX valuation postings (SAPF100) have no document-currency amount but are kept "
+               "for the valuation check only.")
+    st.dataframe(rules.summarize(findings), hide_index=True)
+    for kind in scope_kinds:
+        st.markdown(f"- **{kind}**: {rules.KIND_RULES[kind]}")
+    st.markdown(f"- **Reviewer Queue (Stage 2)**: rule score {rules.REVIEW_THRESHOLD} or more, and the check "
+                "decision still asks for a person. Each finding lists the points that made up its score.")
+
+with st.expander("AI Assistant"):
+    st.caption("Nothing is sent until you press Run. Summary covers the whole selection and asks the model "
+               "which large case to open first. Scan writes an explanation for every selected row. "
+               "Record saves the confident check decisions into the decision log under your name; "
+               "unclear rows stay open for a person. Explain this case on a finding stays a separate button. "
+               "Summary and scan send only the columns chosen in the sidebar.")
+    job_action, job_scope, job_run = st.columns([2, 2, 1])
+    ai_action = job_action.selectbox("What should the AI do", AI_ACTIONS)
+    ai_scope = job_scope.selectbox("Which rows", AI_SCOPES)
+    job_targets = stage2 if ai_scope == AI_SCOPES[0] else findings
+    needs_model = ai_action != "Record the check verdict for every row"
+    job_run.caption(f"{len(job_targets):,} rows")
+    if job_run.button("Run", disabled=needs_model and not ai_settings_ready()):
+        run_ai_job(ai_action, job_targets)
+    if needs_model and not ai_settings_ready():
+        st.caption("Turn on AI in the sidebar to run a summary or a scan. Recording decisions works without it.")
+    briefing = st.session_state.get("briefing")
+    if briefing:
+        st.info(briefing.get("summary", ""))
+        if briefing.get("do_first"):
+            st.markdown(f"**Open first:** `{briefing['do_first']}`")
+        for theme in briefing.get("themes", []):
+            st.markdown(f"**{theme['title']}** — {theme['amount_note']}\n\n"
+                        f"{theme['action']}\n\n`{', '.join(theme['finding_ids'])}`")
+        st.caption(f"Model: {briefing.get('model', '')}. Made for: {briefing.get('scope', 'earlier selection')}. "
+                   "Decisions stay with the checks.")
