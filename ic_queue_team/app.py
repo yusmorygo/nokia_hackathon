@@ -147,12 +147,15 @@ def compare_rows(finding):
     } for line in ordered]
 
 
-def selectable_table(rows, key):
+def selectable_table(rows, key, height=None):
     """Multi-row selectable table; returns (selected indexes, index clicked most recently)."""
+    options = {}
+    if height is not None:
+        options["height"] = height
     event = st.dataframe(
         rows, hide_index=True,
         column_config={"Amount": st.column_config.NumberColumn(format=MONEY)},
-        on_select="rerun", selection_mode="multi-row", key=key,
+        on_select="rerun", selection_mode="multi-row", key=key, **options,
     )
     picked = list(event.selection.rows) if event is not None else []
     previous = st.session_state.get(f"{key}-previous", [])
@@ -307,6 +310,32 @@ def render_queue(findings, tab_key, report_findings=None):
     render_detail(by_id[finding_id], tab_key)
 
 
+def render_comment_form(targets, form_key):
+    """Decision and comment for the open case. Shown without ticking a row first."""
+    st.markdown("**Comment**")
+    st.caption("Write it here. Your name is the Reviewer name field on the left. "
+               "Save decision stores the comment; it then appears in the Excel report.")
+    if not targets:
+        st.info("This posting is not part of a reconciliation case, so a comment is not stored for it. "
+                "Open Reviewer Queue or Potential matches and pick a case.")
+        return
+    with st.form(key=form_key):
+        if len(targets) == 1:
+            chosen_id = targets[0].finding_id
+            st.caption(f"Case {chosen_id}")
+        else:
+            chosen_id = st.selectbox("Case", [item.finding_id for item in targets])
+        verdict = st.radio("Decision", rules.VERDICTS, horizontal=True, index=None,
+                           key=f"{form_key}-verdict")
+        comment = st.text_area("Comment", placeholder="Сверено с документом", key=f"{form_key}-text")
+        if st.form_submit_button("Save decision"):
+            chosen = next(item for item in targets if item.finding_id == chosen_id)
+            if verdict is None:
+                st.error("Pick a decision first.")
+            else:
+                record_verdicts([chosen], verdict, comment)
+
+
 def render_detail(finding, tab_key):
     st.markdown(f"### {finding.finding_id}")
     st.markdown(f"**{short_reason(finding)}**")
@@ -317,6 +346,7 @@ def render_detail(finding, tab_key):
         st.caption(f"A score of {rules.REVIEW_THRESHOLD} or more sets the priority for manual review.")
         st.markdown("\n".join(f"- {reason}" for reason in finding.reasons))
     st.caption(f"**User:** `{finding.prepared_by or 'unknown'}`")
+    render_comment_form([finding], f"comment-{tab_key}-{finding.finding_id}")
     saved = latest.get(finding.finding_id) or {}
     if saved.get("verdict"):
         st.markdown(f"**Saved decision:** {saved.get('verdict', '')} · "
@@ -355,7 +385,7 @@ def render_detail(finding, tab_key):
 st.sidebar.header("Data")
 startup_missing = not DEFAULT_SOURCE.exists()
 with st.sidebar.expander("Change data source", expanded=startup_missing):
-    st.caption("The bundled workbook opens on its own. Upload other workbooks to compare them, "
+    st.caption("Hackathon_Intercompany_Nokia.xlsx opens on its own. Upload other workbooks to compare them, "
                "or open the training example.")
     uploads = st.file_uploader(
         "Upload other workbooks",
@@ -372,7 +402,7 @@ with st.sidebar.expander("Change data source", expanded=startup_missing):
         st.caption(f"Training example: {training_rel}")
     else:
         st.caption(f"Training example not found. Expected file: {training_rel}")
-    if st.button("Use the bundled workbook", key="use-bundled"):
+    if st.button("Open the Nokia workbook", key="use-bundled"):
         st.session_state["data_source"] = "bundled"
         st.session_state["ignored_upload"] = upload_sig
     if upload_sig and upload_sig != st.session_state.get("ignored_upload"):
@@ -504,6 +534,9 @@ def render_transaction(item):
     if item.missing_fields:
         st.caption("Confirmed points are shown above. These factors can still raise the score: "
                    + ", ".join(item.missing_fields))
+    cases = [finding for finding in all_findings
+             if any(row["uid"] == line["uid"] for row in finding.lines)]
+    render_comment_form(cases, f"comment-tx-{line['uid']}")
     left, right = st.columns(2)
     ageing = "—" if line.get("ageing_days") is None else f"{line['ageing_days']:g}"
     valuated = "—" if line.get("valuated_amount") is None else f"{line['valuated_amount']:,.2f}"
@@ -552,7 +585,7 @@ def render_investigation(items):
         st.info("Nothing matches the current filters.")
         return
     content = hashlib.sha1("|".join(item.line["uid"] for item in shown).encode()).hexdigest()[:10]
-    _picked, clicked = selectable_table(queue_table(shown), key=f"tx-{choice}-{content}")
+    _picked, clicked = selectable_table(queue_table(shown), key=f"tx-{choice}-{content}", height=360)
     choice_key = f"tx-open-{choice}"
     if clicked is not None and clicked < len(shown):
         st.session_state[choice_key] = clicked
@@ -573,8 +606,15 @@ book_name, sheet_list = describe_loaded(stats)
 st.title("Reconciliation board")
 st.markdown(f"**Active workbook:** {book_name}")
 st.markdown(f"**Sheets read:** {sheet_list}")
+st.caption("The Nokia workbook opens on its own: data/Hackathon_Intercompany_Nokia.xlsx.")
 for level, text in st.session_state.pop("flash", []):
     getattr(st, level)(text)
+
+counts = st.columns(4)
+counts[0].metric("Lines checked", f"{len(lines):,}")
+counts[1].metric("Potential matches (Stage 1)", f"{len(findings):,}")
+counts[2].metric("Reviewer Queue (Stage 2)", f"{len(stage2):,}")
+counts[3].metric("Decided", f"{sum(1 for f in stage2 if f.finding_id in latest):,} / {len(stage2):,}")
 
 def record_check_verdicts(targets, answers):
     """Write the check verdict for every row that does not have one yet.
@@ -749,11 +789,6 @@ with st.expander("Currency distribution"):
     st.caption("Check decisions: " + (verdicts or "none") + ". The checks set these before any AI call.")
 
 with st.expander("Reconciliation totals"):
-    totals = st.columns(4)
-    totals[0].metric("Lines checked", f"{len(lines):,}")
-    totals[1].metric("Potential matches (Stage 1)", f"{len(findings):,}")
-    totals[2].metric("Reviewer Queue (Stage 2)", f"{len(stage2):,}")
-    totals[3].metric("Decided", f"{sum(1 for f in stage2 if f.finding_id in latest):,} / {len(stage2):,}")
     st.caption(f"Check scope: **{check_scope}**. Potential matches list every candidate in that scope. "
                "Reviewer Queue keeps the ones a person really has to check. "
                "The Investigation Queue above is a separate priority score per posting.")
