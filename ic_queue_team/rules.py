@@ -25,12 +25,14 @@ import math
 import re
 import zipfile
 from collections import Counter, defaultdict
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 from xml.etree import ElementTree as ET
 
 EXCEL_EPOCH = dt.date(1899, 12, 30)
+HUNGARY = ZoneInfo("Europe/Budapest")
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 
@@ -960,6 +962,38 @@ def latest_verdicts(decisions: List[dict]) -> Dict[str, dict]:
     return latest
 
 
+def budapest_now() -> dt.datetime:
+    """Current time in Hungary, as a wall clock with no timezone suffix."""
+    return dt.datetime.now(HUNGARY).replace(microsecond=0, tzinfo=None)
+
+
+def write_decisions(path: Union[str, Path], records: List[dict]) -> None:
+    """Replace the log. An empty list deletes the file."""
+    path = Path(path)
+    if not records:
+        path.unlink(missing_ok=True)
+        return
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=LOG_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        for record in records:
+            writer.writerow({name: record.get(name, "") for name in LOG_FIELDS})
+
+
+def delete_decisions(path: Union[str, Path], finding_ids: Optional[Iterable[str]] = None) -> int:
+    """Remove saved decisions. No ids removes the whole log."""
+    saved = read_decisions(path)
+    if finding_ids is None:
+        write_decisions(path, [])
+        return len(saved)
+    drop = {str(item) for item in finding_ids}
+    kept = [row for row in saved if row.get("finding_id") not in drop]
+    removed = len(saved) - len(kept)
+    if removed:
+        write_decisions(path, kept)
+    return removed
+
+
 def append_decision(path: Union[str, Path], finding: Finding, verdict: str, comment: str,
                     reviewer: str, ai_assessment: str = "",
                     now: Optional[dt.datetime] = None) -> dict:
@@ -973,8 +1007,11 @@ def append_decision(path: Union[str, Path], finding: Finding, verdict: str, comm
         raise PermissionError(
             f"{reviewer} prepared {finding.finding_id} and cannot record its verdict")
 
+    when = budapest_now() if now is None else now
+    if when.tzinfo is not None:
+        when = when.astimezone(HUNGARY).replace(microsecond=0, tzinfo=None)
     record = {
-        "timestamp": (now or dt.datetime.now()).isoformat(timespec="seconds"),
+        "timestamp": when.replace(microsecond=0).isoformat(timespec="seconds"),
         "finding_id": finding.finding_id,
         "kind": finding.kind,
         "working_group": finding.working_group,

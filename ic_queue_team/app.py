@@ -242,7 +242,7 @@ def render_queue(findings, tab_key, report_findings=None):
         data=build_review_workbook,
         file_name=review_export.XLSX_NAME,
         mime=review_export.XLSX_MIME,
-        help="Built when you click, with this computer's local time. "
+        help="Built when you click. Downloaded at is the current time in Hungary. "
              "Uses the current working group, ERP and check filters, and keeps decided cases.",
         key=f"review-xlsx-{tab_key}",
     )
@@ -294,6 +294,17 @@ def render_detail(finding, tab_key):
         st.caption(f"A score of {rules.REVIEW_THRESHOLD} or more sets the priority for manual review.")
         st.markdown("\n".join(f"- {reason}" for reason in finding.reasons))
     st.caption(f"**User:** `{finding.prepared_by or 'unknown'}`")
+    saved = latest.get(finding.finding_id) or {}
+    if saved.get("verdict"):
+        st.markdown(f"**Saved decision:** {saved.get('verdict', '')} · "
+                    f"{saved.get('reviewer', '')} · {saved.get('timestamp', '')}")
+        if saved.get("comment"):
+            st.text(saved["comment"])
+        if st.button("Delete saved decision", key=f"delete-{tab_key}-{finding.finding_id}"):
+            rules.delete_decisions(DECISIONS_PATH, [finding.finding_id])
+            st.session_state["flash"] = [
+                ("success", f"Deleted the saved decision for {finding.finding_id}.")]
+            st.rerun()
 
     # API only here: opening the page, changing filters or picking another case must not call OpenAI.
     if st.button("Explain this case", key=f"ask-one-{tab_key}-{finding.finding_id}",
@@ -629,10 +640,22 @@ if view == VIEWS[2]:
                  column_config={"Amount": st.column_config.NumberColumn(format=MONEY)})
 
 if view == VIEWS[3]:
-    st.caption(f"Append-only file: {DECISIONS_PATH}")
+    st.caption(f"Saved in {DECISIONS_PATH}. Deleting a decision removes its comment from the Excel report.")
     if decisions:
         st.dataframe(decisions, hide_index=True)
         st.download_button("Download decisions.csv", DECISIONS_PATH.read_bytes(),
                            file_name="decisions.csv", mime="text/csv")
+        case_ids = list(dict.fromkeys(row["finding_id"] for row in decisions))
+        remove_case = st.selectbox("Saved decision to remove", case_ids, key="delete-case")
+        remove_one, remove_all = st.columns(2)
+        if remove_one.button("Delete this decision", key="delete-one-log"):
+            rules.delete_decisions(DECISIONS_PATH, [remove_case])
+            st.session_state["flash"] = [
+                ("success", f"Deleted the saved decision for {remove_case}.")]
+            st.rerun()
+        if remove_all.button("Delete all saved decisions", key="delete-all-log"):
+            rules.delete_decisions(DECISIONS_PATH)
+            st.session_state["flash"] = [("success", "Deleted all saved decisions.")]
+            st.rerun()
     else:
         st.caption("No decisions yet.")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 from typing import List, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.cell.cell import Cell
@@ -48,6 +49,7 @@ REVIEW_COLUMNS = (
 )
 REPORT_COLUMNS = TABLE_COLUMNS + REVIEW_COLUMNS
 COMMENT_COLUMN = "Reviewer comment"
+HUNGARY = ZoneInfo("Europe/Budapest")
 
 
 def cases_matching_filters(findings, kinds, erps, groups) -> list:
@@ -134,24 +136,24 @@ def _write_comment(cell: Cell, comment: str) -> None:
 
 
 def download_clock(moment: Optional[dt.datetime] = None) -> dt.datetime:
-    """Local time on this computer, to the second.
+    """Current Hungarian time, to the second.
 
-    A naive value is read as this computer's zone. An aware value keeps its own
-    clock time, so a test can pin 21:10 without depending on where it runs.
+    A naive value is read as Europe/Budapest. An aware value is converted to it.
     """
     if moment is None:
-        moment = dt.datetime.now().astimezone()
+        moment = dt.datetime.now(HUNGARY)
     elif moment.tzinfo is None:
-        moment = moment.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+        moment = moment.replace(tzinfo=HUNGARY)
+    else:
+        moment = moment.astimezone(HUNGARY)
     return moment.replace(microsecond=0)
 
 
 def to_xlsx(rows: Sequence[Mapping], downloaded_at: Optional[dt.datetime] = None) -> bytes:
     """Workbook bytes. The comment column is text, including Cyrillic and line breaks.
 
-    Row 1 is the download time in this computer's local clock. The file's
-    created/modified properties store that same instant in UTC, which Excel
-    shows back in the local zone.
+    Row 1 is the download time in Europe/Budapest. The file's created time
+    stores that same instant in UTC, which Excel shows back in the local zone.
     """
     local = download_clock(downloaded_at)
     workbook = Workbook()
@@ -162,7 +164,7 @@ def to_xlsx(rows: Sequence[Mapping], downloaded_at: Optional[dt.datetime] = None
     sheet = workbook.active
     sheet.title = "Findings"
     bold = Font(bold=True)
-    label = sheet.cell(1, 1, "Downloaded at")
+    label = sheet.cell(1, 1, "Downloaded at (Hungary)")
     label.font = bold
     stamp = sheet.cell(1, 2, local.strftime("%Y-%m-%d %H:%M:%S"))
     stamp.number_format = "@"

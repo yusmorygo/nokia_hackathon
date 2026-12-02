@@ -56,7 +56,7 @@ def test_excel_report_uses_the_latest_saved_comment(tmp_path):
 
     _book, sheet, headers = sheet_from(review_export.to_xlsx(rows))
     assert headers == list(review_export.REPORT_COLUMNS)
-    assert sheet.cell(1, 1).value == "Downloaded at"
+    assert sheet.cell(1, 1).value == "Downloaded at (Hungary)"
     id_column = headers.index("ID") + 1
     comment_column = headers.index("Reviewer comment") + 1
     by_id = {sheet.cell(row, id_column).value: sheet.cell(row, comment_column)

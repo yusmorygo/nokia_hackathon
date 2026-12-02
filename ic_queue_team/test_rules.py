@@ -171,6 +171,25 @@ def test_decision_log_and_segregation_of_duties(tmp_path, scenario):
     assert rules.latest_verdicts(saved)[finding.finding_id]["verdict"] == "real duplicate"
 
 
+def test_delete_removes_a_saved_comment_and_can_clear_the_log(tmp_path, scenario):
+    log = tmp_path / "decisions.csv"
+    findings = by_doc(rules.find_all(scenario))
+    manual, robot = findings[("D1", "D2")], findings[("D3", "D4")]
+    rules.append_decision(log, manual, "legitimate", "Сверено с документом", "Anna",
+                          now=dt.datetime(2026, 12, 2, 9, 0, 0))
+    rules.append_decision(log, robot, "unclear", "позже", "Anna",
+                          now=dt.datetime(2026, 12, 2, 9, 5, 0))
+
+    assert rules.delete_decisions(log, [manual.finding_id]) == 1
+    kept = rules.read_decisions(log)
+    assert [row["finding_id"] for row in kept] == [robot.finding_id]
+    assert rules.latest_verdicts(kept).get(manual.finding_id) is None
+
+    assert rules.delete_decisions(log) == 1
+    assert rules.read_decisions(log) == []
+    assert not log.exists()
+
+
 # ---------------------------------------------------------------- reconciliation checks
 
 OIM = {"OIM/Non-OIM/Subledger": "OIM"}
