@@ -171,6 +171,21 @@ def test_decision_log_and_segregation_of_duties(tmp_path, scenario):
     assert rules.latest_verdicts(saved)[finding.finding_id]["verdict"] == "real duplicate"
 
 
+def test_line_decision_uses_posting_uid(tmp_path, scenario):
+    log = tmp_path / "decisions.csv"
+    line = scenario[0]
+    when = dt.datetime(2026, 12, 2, 11, 0, 0)
+    record = rules.append_line_decision(
+        log, line, "action needed", "check ageing", "Anna", risk_score=45, now=when)
+    assert record["finding_id"] == line["uid"]
+    assert record["kind"] == rules.KIND_TX
+    assert record["rule_score"] == 45
+    assert record["comment"] == "check ageing"
+    with pytest.raises(PermissionError):
+        rules.append_line_decision(log, line, "legitimate", "", line["user"])
+    assert rules.latest_verdicts(rules.read_decisions(log))[line["uid"]]["verdict"] == "action needed"
+
+
 def test_delete_removes_a_saved_comment_and_can_clear_the_log(tmp_path, scenario):
     log = tmp_path / "decisions.csv"
     findings = by_doc(rules.find_all(scenario))

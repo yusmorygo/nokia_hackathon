@@ -244,10 +244,11 @@ def decide(finding: "rules.Finding") -> dict:
     if automated_monthly or reversed_or_cleared:
         return {"assessment": "likely legitimate", "suggested_verdict": "legitimate",
                 "needs_human_review": False, "confidence": "high"}
-    if not finding.needs_review:
-        # Below the stage 2 threshold: a person does not have to open it.
-        return {"assessment": "unclear", "suggested_verdict": "unclear",
-                "needs_human_review": False, "confidence": "low"}
+    if facts["user_types"] == ["automated"] and facts["cleared_lines"] > 0:
+        # Partly cleared robot postings are treated as routine; priority uses Transaction Risk Score.
+        return {"assessment": "likely legitimate", "suggested_verdict": "legitimate",
+                "needs_human_review": False, "confidence": "medium"}
+    # Priority for a person comes from Transaction Risk Score in the UI, not the old rule points.
     if not pair["identical_text"] and not pair["identical_reference"]:
         return {"assessment": "unclear", "suggested_verdict": "unclear",
                 "needs_human_review": True, "confidence": "medium"}

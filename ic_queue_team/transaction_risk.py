@@ -1,8 +1,8 @@
 """Transaction Risk Score for one source posting.
 
 The score is a review priority from 0 to 100. It is the sum of five components
-and does not decide whether the posting is wrong. Rule score on findings is a
-separate number and is not changed here.
+and does not decide whether the posting is wrong. The Investigation Queue uses
+this score alone; older finding-based rule points are not part of the product path.
 
 Ageing bands, stated so the 365-day boundary is not read two ways: 0–30 → 0,
 31–90 → 5, 91–180 → 10, 181–365 inclusive → 20, and only a value above 365 → 40.

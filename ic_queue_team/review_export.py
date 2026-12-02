@@ -1,8 +1,7 @@
-"""Excel review report: one row per case, plus the latest saved decision.
+"""Excel review report for the Investigation Queue: one row per posting.
 
-Case columns are the ones the findings table already shows. The decision is the
-last row in the decision log for that finding id. Comments are written as text
-so Cyrillic and line breaks survive Excel.
+Each row is a scored source posting plus the latest saved decision. Comments
+are written as text so Cyrillic and line breaks survive Excel.
 """
 
 from __future__ import annotations
@@ -18,27 +17,27 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 BUTTON_LABEL = "Download Excel review report"
-XLSX_NAME = "reconciliation-review.xlsx"
+XLSX_NAME = "investigation-queue.xlsx"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-# Same order as the findings table on the page.
 TABLE_COLUMNS = (
-    "Reason for review",
-    "Amount",
-    "Currency",
-    "Number of source rows",
+    "Priority",
+    "Transaction Risk Score",
+    "Risk category",
     "Review status",
-    "ID",
-    "Working group",
-    "ERP",
     "Company",
     "Account",
     "Account description",
-    "Partner",
-    "First posting",
-    "Rule score",
-    "Check decision",
-    "AI explained",
+    "Amount",
+    "Currency",
+    "Document",
+    "Posting date",
+    "Working group",
+    "ERP",
+    "Excel row",
+    "Reason 1",
+    "Reason 2",
+    "ID",
     "Decision",
 )
 REVIEW_COLUMNS = (
@@ -50,63 +49,50 @@ REVIEW_COLUMNS = (
 REPORT_COLUMNS = TABLE_COLUMNS + REVIEW_COLUMNS
 COMMENT_COLUMN = "Reviewer comment"
 HUNGARY = ZoneInfo("Europe/Budapest")
+ATTENTION_SCORE = 30
 
 
-def cases_matching_filters(findings, kinds, erps, groups) -> list:
-    """Sidebar filters: check type, ERP and working group. Order is kept."""
-    kinds, erps, groups = set(kinds), set(erps), set(groups)
-    selected = []
-    for finding in findings:
-        if finding.kind not in kinds or finding.erp not in erps:
-            continue
-        if any(group in groups for group in finding.working_group.split(" + ")):
-            selected.append(finding)
-    return selected
-
-
-def in_review_queue(finding, checks) -> bool:
-    """Rule score over the threshold, and the check verdict asks for a person."""
-    decision = checks[finding.finding_id]
-    return finding.needs_review and decision["needs_human_review"]
-
-
-def review_status(finding, latest, checks) -> str:
-    """Short status for the findings table."""
-    recorded = latest.get(finding.finding_id, {}).get("verdict", "")
+def review_status(uid: str, latest: Mapping[str, Mapping], score: int) -> str:
+    """Short status for the queue table."""
+    recorded = latest.get(uid, {}).get("verdict", "")
     if recorded:
         return f"Decided: {recorded}"
-    if in_review_queue(finding, checks):
-        return "Reviewer Queue"
-    if finding.needs_review:
-        return f"High score · {checks[finding.finding_id]['suggested_verdict']}"
-    return "Looks routine"
+    if score >= ATTENTION_SCORE:
+        return "Needs attention"
+    return "Low priority"
 
 
-def finding_rows(findings, latest, ai_answers, checks) -> List[dict]:
-    """One dict per case, in the same columns the on-screen table uses."""
-    return [{
-        "Reason for review": finding.kind,
-        "Amount": finding.amount,
-        "Currency": finding.currency,
-        "Number of source rows": finding.line_count,
-        "Review status": review_status(finding, latest, checks),
-        "ID": finding.finding_id,
-        "Working group": finding.working_group,
-        "ERP": finding.erp,
-        "Company": finding.company,
-        "Account": finding.account,
-        "Account description": finding.account_name,
-        "Partner": finding.partner,
-        "First posting": finding.first_date,
-        "Rule score": finding.score,
-        "Check decision": checks[finding.finding_id]["suggested_verdict"],
-        "AI explained": finding.finding_id in ai_answers,
-        "Decision": latest.get(finding.finding_id, {}).get("verdict", ""),
-    } for finding in findings]
+def queue_rows(items, latest: Mapping[str, Mapping]) -> List[dict]:
+    """One dict per posting, in the same columns the on-screen table can mirror."""
+    rows = []
+    for item in items:
+        line = item.line
+        uid = line["uid"]
+        rows.append({
+            "Priority": f"{item.category} · {item.score}",
+            "Transaction Risk Score": item.score,
+            "Risk category": item.category,
+            "Review status": review_status(uid, latest, item.score),
+            "Company": line.get("company") or "",
+            "Account": line.get("account") or "",
+            "Account description": line.get("account_name") or "",
+            "Amount": line.get("amount"),
+            "Currency": line.get("currency") or "",
+            "Document": line.get("doc") or "",
+            "Posting date": line.get("posting_date") or "",
+            "Working group": line.get("working_group") or "",
+            "ERP": line.get("erp") or "",
+            "Excel row": line.get("row"),
+            "Reason 1": item.reasons[0],
+            "Reason 2": item.reasons[1],
+            "ID": uid,
+            "Decision": latest.get(uid, {}).get("verdict", ""),
+        })
+    return rows
 
 
 def review_columns(saved: Optional[Mapping]) -> dict:
-    """Latest decision for one case. Comment, author and time stay blank without one."""
+    """Latest decision for one posting. Comment, author and time stay blank without one."""
     saved = saved or {}
     verdict = saved.get("verdict") or ""
     if not verdict:
@@ -119,11 +105,11 @@ def review_columns(saved: Optional[Mapping]) -> dict:
     }
 
 
-def report_rows(findings, latest, ai_answers, checks) -> List[dict]:
-    """Table columns plus the latest saved decision. One row per case passed in."""
+def report_rows(items, latest: Mapping[str, Mapping]) -> List[dict]:
+    """Table columns plus the latest saved decision. One row per posting passed in."""
     rows = []
-    for finding, table_row in zip(findings, finding_rows(findings, latest, ai_answers, checks)):
-        rows.append({**table_row, **review_columns(latest.get(finding.finding_id))})
+    for item, table_row in zip(items, queue_rows(items, latest)):
+        rows.append({**table_row, **review_columns(latest.get(item.line["uid"]))})
     return rows
 
 
@@ -162,7 +148,7 @@ def to_xlsx(rows: Sequence[Mapping], downloaded_at: Optional[dt.datetime] = None
     workbook.properties.modified = utc
     workbook.properties.description = "Downloaded at " + local.strftime("%Y-%m-%d %H:%M:%S")
     sheet = workbook.active
-    sheet.title = "Findings"
+    sheet.title = "Investigation Queue"
     bold = Font(bold=True)
     label = sheet.cell(1, 1, "Downloaded at (Hungary)")
     label.font = bold

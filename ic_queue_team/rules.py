@@ -948,12 +948,23 @@ def summarize(findings: List[Finding]) -> List[dict]:
 
 # ---------------------------------------------------------------- decision log
 
+KIND_TX = "Transaction risk"
+
+
 def can_record(finding: Finding, reviewer: str) -> bool:
     """Segregation of duties: the preparer of a finding cannot record its verdict."""
     preparer = finding.prepared_by
     if not preparer:
         return True
     return reviewer.strip().casefold() != preparer.strip().casefold()
+
+
+def can_record_line(line: dict, reviewer: str) -> bool:
+    """Segregation of duties: the posting user cannot record its verdict."""
+    preparer = (line.get("user") or "").strip()
+    if not preparer:
+        return True
+    return reviewer.strip().casefold() != preparer.casefold()
 
 
 def read_decisions(path: Union[str, Path]) -> List[dict]:
@@ -1003,10 +1014,23 @@ def delete_decisions(path: Union[str, Path], finding_ids: Optional[Iterable[str]
     return removed
 
 
+def _write_decision_row(path: Union[str, Path], record: dict) -> dict:
+    path = Path(path)
+    new_file = not path.exists()
+    # BOM only on the first write, so Excel on Windows reads Cyrillic correctly.
+    encoding = "utf-8-sig" if new_file else "utf-8"
+    with path.open("a", encoding=encoding, newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=LOG_FIELDS)
+        if new_file:
+            writer.writeheader()
+        writer.writerow({name: record.get(name, "") for name in LOG_FIELDS})
+    return record
+
+
 def append_decision(path: Union[str, Path], finding: Finding, verdict: str, comment: str,
                     reviewer: str, ai_assessment: str = "",
                     now: Optional[dt.datetime] = None) -> dict:
-    """Append one verdict. The log is append-only; earlier entries are never rewritten."""
+    """Append one verdict for a finding. The log is append-only."""
     reviewer = reviewer.strip()
     if verdict not in VERDICTS:
         raise ValueError(f"Unknown verdict {verdict!r}")
@@ -1019,7 +1043,7 @@ def append_decision(path: Union[str, Path], finding: Finding, verdict: str, comm
     when = budapest_now() if now is None else now
     if when.tzinfo is not None:
         when = when.astimezone(HUNGARY).replace(microsecond=0, tzinfo=None)
-    record = {
+    return _write_decision_row(path, {
         "timestamp": when.replace(microsecond=0).isoformat(timespec="seconds"),
         "finding_id": finding.finding_id,
         "kind": finding.kind,
@@ -1035,14 +1059,40 @@ def append_decision(path: Union[str, Path], finding: Finding, verdict: str, comm
         "comment": comment.strip(),
         "reviewer": reviewer,
         "prepared_by": finding.prepared_by,
-    }
-    path = Path(path)
-    new_file = not path.exists()
-    # BOM only on the first write, so Excel on Windows reads Cyrillic correctly.
-    encoding = "utf-8-sig" if new_file else "utf-8"
-    with path.open("a", encoding=encoding, newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=LOG_FIELDS)
-        if new_file:
-            writer.writeheader()
-        writer.writerow(record)
-    return record
+    })
+
+
+def append_line_decision(path: Union[str, Path], line: dict, verdict: str, comment: str,
+                         reviewer: str, risk_score: int = 0, ai_assessment: str = "",
+                         now: Optional[dt.datetime] = None) -> dict:
+    """Append one verdict for a source posting. Id in the log is the posting uid."""
+    reviewer = reviewer.strip()
+    if verdict not in VERDICTS:
+        raise ValueError(f"Unknown verdict {verdict!r}")
+    if not reviewer:
+        raise ValueError("Reviewer name is required")
+    if not can_record_line(line, reviewer):
+        raise PermissionError(
+            f"{reviewer} posted {line['uid']} and cannot record its verdict")
+
+    when = budapest_now() if now is None else now
+    if when.tzinfo is not None:
+        when = when.astimezone(HUNGARY).replace(microsecond=0, tzinfo=None)
+    amount = line.get("amount")
+    return _write_decision_row(path, {
+        "timestamp": when.replace(microsecond=0).isoformat(timespec="seconds"),
+        "finding_id": line["uid"],
+        "kind": KIND_TX,
+        "working_group": line.get("working_group") or "",
+        "erp": line.get("erp") or "",
+        "company": line.get("company") or "",
+        "account": line.get("account") or "",
+        "amount": f"{amount:.2f}" if amount is not None else "",
+        "currency": line.get("currency") or "",
+        "rule_score": risk_score,
+        "ai_assessment": ai_assessment,
+        "verdict": verdict,
+        "comment": comment.strip(),
+        "reviewer": reviewer,
+        "prepared_by": line.get("user") or "",
+    })
