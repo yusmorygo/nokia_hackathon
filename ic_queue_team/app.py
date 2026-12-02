@@ -6,12 +6,14 @@ Run:  streamlit run app.py
 from __future__ import annotations
 
 import hashlib
+import os
 import zipfile
 from collections import Counter
 from pathlib import Path
 
 import streamlit as st
 
+import ai_review
 import review_export
 import rules
 import transaction_risk
@@ -20,6 +22,7 @@ APP_DIR = Path(__file__).resolve().parent
 DEFAULT_SOURCE = APP_DIR / "data" / "Hackathon_Intercompany_Nokia.xlsx"
 TRAINING_SOURCE = APP_DIR / "test_data" / "Hackathon_Intercompany_TEST_1000.xlsx"
 DECISIONS_PATH = APP_DIR / "decisions.csv"
+AI_CACHE_PATH = APP_DIR / "ai_cache.json"
 MONEY = "accounting"
 
 st.set_page_config(page_title="Investigation Queue", layout="wide")
@@ -83,13 +86,33 @@ def stop_for_source(message: str):
     st.stop()
 
 
+def openai_key_from_server() -> str:
+    try:
+        secrets = st.secrets
+    except Exception:
+        secrets = None
+    if secrets is not None:
+        for name in ("OPENAI_API_KEY", "openai_api_key"):
+            try:
+                value = secrets[name]
+            except Exception:
+                continue
+            if value:
+                return str(value).strip()
+    return os.environ.get("OPENAI_API_KEY", "").strip()
+
+
 def selectable_table(rows, key, height=None):
     options = {}
     if height is not None:
         options["height"] = height
     event = st.dataframe(
         rows, hide_index=True,
-        column_config={"Amount": st.column_config.NumberColumn(format=MONEY)},
+        column_config={
+            "Amount": st.column_config.NumberColumn(format=MONEY),
+            "Valuated amount": st.column_config.NumberColumn(format=MONEY),
+            "Score": st.column_config.NumberColumn(format="%d"),
+        },
         on_select="rerun", selection_mode="multi-row", key=key, **options,
     )
     picked = list(event.selection.rows) if event is not None else []
@@ -100,20 +123,57 @@ def selectable_table(rows, key, height=None):
 
 
 def queue_table(items, latest):
+    """Excel-style source columns first; score and decision stay at the edges."""
     rows = []
     for item in items:
         line = item.line
         uid = line["uid"]
         saved = latest.get(uid) or {}
         rows.append({
-            "Priority": transaction_risk.priority_label(item),
-            "Company / account": f"{line['company']} · {line['account']}",
-            "Amount / currency": f"{line['amount']:,.2f} {line['currency']}",
-            "Reason 1": item.reasons[0],
-            "Reason 2": item.reasons[1],
+            "Score": item.score,
+            "Category": item.category,
+            "Sheet": line.get("erp") or "",
+            "Excel row": line.get("row"),
+            "CoCd": line.get("company") or "",
+            "Account": line.get("account") or "",
+            "Description": line.get("account_name") or "",
+            "DocumentNo": line.get("doc") or "",
+            "Year": line.get("year") or "",
+            "Period": line.get("period") or "",
+            "Amount": line.get("amount"),
+            "Curr.": line.get("currency") or "",
+            "Pstng Date": line.get("posting_date") or "",
+            "Text": line.get("text") or "",
+            "Doc.Header Text": line.get("header_text") or "",
+            "Reference": line.get("reference") or "",
+            "Reference Key": line.get("reference_key") or "",
+            "Assignment": line.get("assignment") or "",
+            "User Name": line.get("user") or "",
+            "Ageing(No of days)": line.get("ageing_days"),
+            "Valuated amount": line.get("valuated_amount"),
+            "Reversal": line.get("reversal") or "",
+            "Clearing doc": line.get("clearing_doc") or "",
             "Decision": saved.get("verdict", ""),
         })
     return rows
+
+
+def why_human_review(item) -> list[str]:
+    """Plain-language bullets: which score parts pushed this posting up."""
+    bullets = []
+    for part in item.parts:
+        if part.points > 0:
+            bullets.append(f"**{part.name}** (+{part.points}/{part.ceiling}): {part.source}")
+        elif part.needs_data:
+            bullets.append(f"**{part.name}**: still needs {part.missing} (0 points so far)")
+    if item.score >= review_export.ATTENTION_SCORE:
+        bullets.insert(
+            0,
+            f"**Priority {item.category} · {item.score}/100** — Medium or higher, so a person "
+            f"should look at this posting.")
+    else:
+        bullets.insert(0, f"**Priority {item.category} · {item.score}/100** — below the attention threshold.")
+    return bullets
 
 
 def save_decision(item, verdict, comment):
@@ -141,45 +201,74 @@ def render_transaction(item, latest):
         f"padding:4px 12px;font-weight:600;'>{label}</span>",
         unsafe_allow_html=True,
     )
-    if item.missing_fields:
-        st.caption("Confirmed points are shown above. These factors can still raise the score: "
-                   + ", ".join(item.missing_fields))
 
-    left, right = st.columns(2)
-    ageing = "—" if line.get("ageing_days") is None else f"{line['ageing_days']:g}"
-    valuated = "—" if line.get("valuated_amount") is None else f"{line['valuated_amount']:,.2f}"
-    left.markdown(
-        f"**Risk Score:** {item.score} / 100  \n"
-        f"**CoCd:** {line['company']}  \n"
-        f"**Account:** {line['account']} {line.get('account_name', '')}  \n"
-        f"**Amount:** {line['amount']:,.2f}  \n"
-        f"**Currency:** {line['currency'] or '—'}  \n"
-        f"**Valuated amount:** {valuated}  \n"
-        f"**Ageing:** {ageing}")
-    right.markdown(
-        f"**User Name:** {line.get('user') or '—'}  \n"
-        f"**Reference Key:** {line.get('reference_key') or '—'}  \n"
-        f"**Reference:** {line.get('reference') or '—'}  \n"
-        f"**Text Description:** {line.get('text') or line.get('header_text') or '—'}  \n"
-        f"**Excel file:** {line.get('file') or '—'}  \n"
-        f"**Excel sheet:** {line.get('erp') or '—'}  \n"
-        f"**Excel row:** {line.get('row') or '—'}")
+    st.markdown("### Why this posting is in the queue")
+    for bullet in why_human_review(item):
+        st.markdown(f"- {bullet}")
+    st.markdown(f"**Recommended action:** {item.action}")
 
-    st.markdown("**Risk Drivers**")
-    for driver in item.drivers:
-        st.markdown(f"- {driver}")
-    st.markdown("**Score breakdown**")
+    with st.expander("Score breakdown", expanded=False):
+        st.dataframe([{
+            "Component": part.name,
+            "Points": f"{part.points} / {part.ceiling}",
+            "What was used": part.source,
+            "Status": f"Needs more data: {part.missing}" if part.needs_data else "Confirmed",
+        } for part in item.parts], hide_index=True)
+
+    st.markdown("### Source row (as in Excel)")
     st.dataframe([{
-        "Component": part.name,
-        "Points": f"{part.points} / {part.ceiling}",
-        "Source value": part.source,
-        "Status": f"Needs more data: {part.missing}" if part.needs_data else "Confirmed",
-    } for part in item.parts], hide_index=True)
-    st.markdown(f"**Recommended Action:** {item.action}")
+        "Sheet": line.get("erp") or "",
+        "Excel row": line.get("row"),
+        "CoCd": line.get("company") or "",
+        "Account": line.get("account") or "",
+        "Description": line.get("account_name") or "",
+        "DocumentNo": line.get("doc") or "",
+        "Year": line.get("year") or "",
+        "Period": line.get("period") or "",
+        "Amount": line.get("amount"),
+        "Curr.": line.get("currency") or "",
+        "Pstng Date": line.get("posting_date") or "",
+        "Text": line.get("text") or "",
+        "Doc.Header Text": line.get("header_text") or "",
+        "Reference": line.get("reference") or "",
+        "Reference Key": line.get("reference_key") or "",
+        "Assignment": line.get("assignment") or "",
+        "User Name": line.get("user") or "",
+        "Ageing(No of days)": line.get("ageing_days"),
+        "Valuated amount": line.get("valuated_amount"),
+        "Reversal": line.get("reversal") or "",
+        "Clearing doc": line.get("clearing_doc") or "",
+        "Working group": line.get("working_group") or "",
+        "File": line.get("file") or "",
+    }], hide_index=True, column_config={
+        "Amount": st.column_config.NumberColumn(format=MONEY),
+        "Valuated amount": st.column_config.NumberColumn(format=MONEY),
+    })
 
-    st.markdown("**Comment**")
-    st.caption("Your name is the Reviewer name field on the left. Save decision stores the comment "
-               "against this posting; it then appears in the Excel report.")
+    explain_col, _ = st.columns([2, 3])
+    if explain_col.button("Explain why a person should check this",
+                          key=f"ask-one-{line['uid']}",
+                          disabled=not explain_ready()):
+        if not api_key:
+            st.error("Set OPENAI_API_KEY in Streamlit Secrets or the environment.")
+        else:
+            try:
+                phrases = ai_review.explain_posting(
+                    item, ai_columns, api_key, ai_cache, ai_model, ai_language)
+                st.session_state.setdefault("case_explanations", {})[line["uid"]] = phrases
+            except Exception as exc:
+                st.error(ai_review.friendly_error(exc))
+
+    explained = st.session_state.get("case_explanations", {}).get(line["uid"])
+    if explained:
+        st.info(explained.get("why") or "")
+        if explained.get("check"):
+            st.markdown(f"**What to check:** {explained['check']}")
+    elif not explain_ready():
+        st.caption("Set an OpenAI API key in the sidebar to get an AI explanation for this posting.")
+
+    st.markdown("### Comment")
+    st.caption("Your name is Reviewer name on the left. The decision is stored on this Excel row.")
     with st.form(key=f"comment-{line['uid']}"):
         verdict = st.radio("Decision", rules.VERDICTS, horizontal=True, index=None,
                            key=f"verdict-{line['uid']}")
@@ -204,6 +293,46 @@ def render_transaction(item, latest):
             st.rerun()
 
 
+def render_queue_ai(shown):
+    """Ask the model about the filtered table currently on screen."""
+    st.markdown("### Ask AI about this table")
+    st.caption("Uses the filtered rows above (highest scores first, up to 20 in the sample). "
+               "Nothing is sent until you press a button.")
+    question = st.text_area(
+        "Your question",
+        placeholder="Which Critical postings should we open first this week, and why?",
+        key="queue-ai-question",
+        height=80,
+    )
+    ask, summarize = st.columns(2)
+    ask_clicked = ask.button("Ask about this table", disabled=not explain_ready(),
+                             key="queue-ai-ask")
+    sum_clicked = summarize.button("Summarize this table", disabled=not explain_ready(),
+                                   key="queue-ai-sum")
+    if not explain_ready():
+        st.caption("Set an OpenAI API key in the sidebar to ask about the table.")
+        return
+    prompt = question.strip()
+    if sum_clicked and not prompt:
+        prompt = ("Summarize this Investigation Queue for a controller: how many rows by category, "
+                  "which currencies and accounts look most urgent, and what to do first.")
+    if ask_clicked or sum_clicked:
+        if not prompt:
+            st.error("Write a question first, or press Summarize this table.")
+        else:
+            try:
+                result = ai_review.ask_about_queue(
+                    shown, prompt, api_key, ai_cache, ai_model, ai_language,
+                    columns=ai_columns)
+                st.session_state["queue_ai_answer"] = result
+            except Exception as exc:
+                st.error(ai_review.friendly_error(exc))
+    answer = st.session_state.get("queue_ai_answer")
+    if answer:
+        st.info(answer.get("answer") or "")
+        st.caption(f"Model: {answer.get('model', '')}. Based on {answer.get('rows', 0):,} filtered row(s).")
+
+
 def render_investigation(items, latest):
     counts = Counter(item.category for item in items)
     incomplete = sum(1 for item in items if not item.complete)
@@ -212,8 +341,8 @@ def render_investigation(items, latest):
 
     toolbar = st.columns([5, 2], vertical_alignment="center")
     toolbar[0].caption(
-        "One score per posting (Ageing + Amount + Manual + Repetition + FX). "
-        "Medium (30+) and above need attention first.")
+        "Table shows the Excel columns. Tick a row to open it below — there you see why it was "
+        "flagged, can ask the AI, and save a comment.")
 
     def build_review_workbook():
         return review_export.to_xlsx(review_export.report_rows(attention, latest))
@@ -240,18 +369,19 @@ def render_investigation(items, latest):
     elif show_mode == "Decided":
         shown = [item for item in shown if item.line["uid"] in latest]
 
-    st.caption(
-        f"{len(shown):,} postings, highest Transaction Risk Score first. "
-        + ", ".join(f"{name} {counts[name]:,}" for name in ("Critical", "High", "Medium", "Low"))
-        + f". Needs attention open: {len(open_attention):,} of {len(attention):,}. "
-        f"Needs more data on {incomplete:,} posting(s).")
+    st.markdown(
+        f"**{len(shown):,}** postings in this view · "
+        f"Critical **{counts['Critical']:,}** · High **{counts['High']:,}** · "
+        f"Medium **{counts['Medium']:,}** · Low **{counts['Low']:,}**  \n"
+        f"Needs attention still open: **{len(open_attention):,}** of **{len(attention):,}** · "
+        f"Incomplete score data: **{incomplete:,}**")
     if not shown:
         st.info("Nothing matches the current filters.")
         return
 
     content = hashlib.sha1("|".join(item.line["uid"] for item in shown).encode()).hexdigest()[:10]
     _picked, clicked = selectable_table(
-        queue_table(shown, latest), key=f"tx-{choice}-{show_mode}-{content}", height=360)
+        queue_table(shown, latest), key=f"tx-{choice}-{show_mode}-{content}", height=420)
     choice_key = f"tx-open-{choice}-{show_mode}"
     if clicked is not None and clicked < len(shown):
         st.session_state[choice_key] = clicked
@@ -260,10 +390,10 @@ def render_investigation(items, latest):
         index = 0
     st.divider()
     render_transaction(shown[index], latest)
+    st.divider()
+    render_queue_ai(shown)
 
     with st.expander("Criteria the team still needs to confirm"):
-        st.caption("These components stay at the confirmed points only. The score is marked incomplete "
-                   "where a definition or a field is missing.")
         for question in transaction_risk.TEAM_QUESTIONS:
             st.markdown(f"- {question}")
 
@@ -330,6 +460,30 @@ erps = sorted({line["erp"] for line in lines if line.get("erp")})
 pick_groups = st.sidebar.multiselect("Working group", groups, default=groups)
 pick_erps = st.sidebar.multiselect("ERP", erps, default=erps)
 
+st.sidebar.header("AI (optional)")
+server_key = openai_key_from_server()
+typed_key = ""
+if server_key:
+    st.sidebar.caption("Using OPENAI_API_KEY from Streamlit Secrets or the environment.")
+else:
+    typed_key = st.sidebar.text_input(
+        "OpenAI API key", type="password",
+        help="Kept only in this browser session. Prefer OPENAI_API_KEY in Streamlit Secrets.")
+api_key = typed_key.strip() or server_key
+ai_model = (st.sidebar.text_input("Model", os.environ.get("OPENAI_MODEL", ai_review.DEFAULT_MODEL)).strip()
+            or ai_review.DEFAULT_MODEL)
+ai_language = st.sidebar.selectbox("AI answer language", ai_review.LANGUAGES)
+ai_columns = st.sidebar.multiselect(
+    "Columns sent to the AI", list(ai_review.AI_COLUMNS), default=ai_review.DEFAULT_COLUMNS,
+    help="Company, partner and user codes are left out by default.")
+st.sidebar.caption("Hackathon data: confirm with the mentor before sending it to an external AI.")
+
+
+def explain_ready() -> bool:
+    return bool(api_key and ai_columns)
+
+
+ai_cache = ai_review.AiCache(AI_CACHE_PATH)
 decisions = rules.read_decisions(DECISIONS_PATH)
 latest = rules.latest_verdicts(decisions)
 
@@ -348,7 +502,7 @@ book_name, sheet_list = describe_loaded(stats)
 st.title("Investigation Queue")
 st.markdown(f"**Active workbook:** {book_name}")
 st.markdown(f"**Sheets read:** {sheet_list}")
-st.caption("Each posting gets one Transaction Risk Score. No separate Stage 1 / Stage 2 finding lists.")
+st.caption("One Transaction Risk Score per Excel posting. Open a row to see why it needs a person.")
 for level, text in st.session_state.pop("flash", []):
     getattr(st, level)(text)
 
@@ -396,4 +550,4 @@ with st.expander("Workbook totals"):
         "- **Transaction Risk Score** = Ageing (0–40) + Amount (0–25) + Manual (0–15) "
         "+ Repetition (0–10) + FX (0–10).\n"
         "- **Needs attention** = score ≥ 30 (Medium / High / Critical).\n"
-        "- Comments and decisions are stored per posting uid, not per old finding id.")
+        "- Comments and decisions are stored per posting uid.")

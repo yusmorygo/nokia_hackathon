@@ -294,10 +294,10 @@ def _reasons(parts: Sequence[Part]) -> Tuple[str, str]:
 
 
 def priority_label(item: "Assessment") -> str:
-    """Confirmed points stand on their own. An open factor is marked as a floor."""
+    """Short label for badges. Incomplete scores are a confirmed floor only."""
     if item.complete:
-        return f"{item.category} {item.score}"
-    return f"At least {item.category} · {item.score} confirmed points"
+        return f"{item.category} · {item.score}"
+    return f"{item.category} · {item.score}+"
 
 
 def _action(category: str, parts: Sequence[Part], missing: Sequence[str]) -> str:

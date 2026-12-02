@@ -211,4 +211,4 @@ def test_formula_adds_only_the_five_confirmed_components():
     assert item.category == "Critical"
     assert item.complete is False
     assert "Significant valuation impact" in item.missing_fields
-    assert risk.priority_label(item) == "At least Critical · 80 confirmed points"
+    assert risk.priority_label(item) == "Critical · 80+"

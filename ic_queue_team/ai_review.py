@@ -690,3 +690,178 @@ def latest_for(cache: AiCache, finding_ids: List[str]) -> Dict[str, dict]:
         if fid in wanted:
             result[fid] = value
     return result
+
+
+# ---------------------------------------------------------------- posting / queue (Transaction Risk Score)
+
+
+POSTING_PROMPT = """You explain one ERP posting from a Transaction Risk Score investigation queue.
+The score is a review priority from 0 to 100. It is the sum of Ageing, Amount, Manual intervention,
+Repetition / correction and FX / valuation. A high score does not prove the posting is wrong.
+Use only the score parts and line fields in the message. Do not invent amounts, dates or documents.
+why: at most three sentences. Say why a person should look at this posting.
+check: one concrete next step for the accountant."""
+
+POSTING_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "posting_explain",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "why": {"type": "string"},
+                "check": {"type": "string"},
+            },
+            "required": ["why", "check"],
+        },
+    },
+}
+
+QUEUE_ASK_PROMPT = """You help a finance controller with an Investigation Queue of ERP postings.
+Each row has a Transaction Risk Score (0–100) from Ageing, Amount, Manual, Repetition and FX.
+"rows_in_view" and "category_counts" describe the filtered list. "sample" shows the highest-scoring rows.
+Answer the user's question using only that data. Do not invent ids, amounts or scores.
+Write a short plain answer in the requested language. Prefer three to six sentences."""
+
+
+def _line_fields(line: dict, columns: Sequence[str]) -> dict:
+    unknown = [c for c in columns if c not in AI_COLUMNS]
+    if unknown:
+        raise ValueError(f"Unknown AI columns: {unknown}")
+    return {c: AI_COLUMNS[c](line) for c in columns}
+
+
+def posting_payload(item, columns: Sequence[str] = DEFAULT_COLUMNS) -> dict:
+    """Compact Transaction Risk Score case for the model."""
+    line = item.line
+    return {
+        "id": line["uid"],
+        "score": item.score,
+        "category": item.category,
+        "complete": item.complete,
+        "recommended_action": item.action,
+        "parts": [{
+            "name": part.name,
+            "points": part.points,
+            "ceiling": part.ceiling,
+            "source": part.source,
+            "needs_data": part.needs_data,
+            "missing": part.missing,
+        } for part in item.parts],
+        "drivers": list(item.drivers),
+        "line": _line_fields(line, columns),
+        "document": line.get("doc") or "",
+        "excel_sheet": line.get("erp") or "",
+        "excel_row": line.get("row"),
+    }
+
+
+def parse_posting_explain(text: str) -> dict:
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except (TypeError, ValueError):
+        return {"why": "The AI answer could not be read.", "check": "Review the posting manually."}
+    return {
+        "why": str(data.get("why", "")).strip()[:900],
+        "check": str(data.get("check", "")).strip()[:400],
+    }
+
+
+def explain_posting(item, columns: Sequence[str], api_key: str,
+                    cache: Optional[AiCache] = None, model: str = DEFAULT_MODEL,
+                    language: str = "English", client=None) -> dict:
+    """Two short phrases for one scored posting. Calls the API only on a cache miss."""
+    payload = posting_payload(item, columns)
+    key = cache_key(payload, model, language, kind="posting_explain")
+    if cache is not None:
+        hit = cache.get(key)
+        if hit is not None:
+            return {"why": hit.get("why", ""), "check": hit.get("check", ""), "answer": hit}
+    if client is None:
+        if not api_key:
+            raise ValueError("No OpenAI API key")
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key, timeout=60, max_retries=2)
+    system = POSTING_PROMPT
+    if language != "English":
+        system += f"\nWrite why and check in {language}. Keep JSON keys in English."
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+    try:
+        response = client.chat.completions.create(
+            model=model, temperature=0, messages=messages, response_format=POSTING_FORMAT)
+    except Exception as exc:
+        if type(exc).__name__ != "BadRequestError":
+            raise
+        response = client.chat.completions.create(
+            model=model, temperature=0, messages=messages,
+            response_format={"type": "json_object"})
+    parsed = parse_posting_explain(response.choices[0].message.content or "")
+    doc = payload.get("document") or ""
+    if doc:
+        parsed["why"] = with_documents(parsed["why"], [doc], language)
+    result = {**parsed, "id": payload["id"], "model": model, "payload": payload}
+    if cache is not None:
+        cache.put(key, result)
+    return {"why": result["why"], "check": result["check"], "answer": result}
+
+
+def _compact_posting(item, columns: Sequence[str] = DEFAULT_COLUMNS) -> dict:
+    line = item.line
+    compact = {
+        "id": line["uid"],
+        "score": item.score,
+        "category": item.category,
+        "document": line.get("doc") or "",
+        "amount": line.get("amount"),
+        "currency": line.get("currency") or "",
+        "drivers": [f"{part.name} +{part.points}" for part in item.parts if part.points > 0][:4],
+    }
+    for column in columns:
+        if column in AI_COLUMNS:
+            compact[column] = AI_COLUMNS[column](line)
+    return compact
+
+
+def ask_about_queue(items: Sequence, question: str, api_key: str,
+                    cache: Optional[AiCache] = None, model: str = DEFAULT_MODEL,
+                    language: str = "English", client=None, limit: int = 20,
+                    columns: Sequence[str] = DEFAULT_COLUMNS) -> dict:
+    """Answer a free-form question about the filtered Investigation Queue."""
+    question = (question or "").strip()
+    if not question:
+        raise ValueError("Question is required")
+    ranked = list(items)[:limit]
+    from collections import Counter
+    counts = Counter(item.category for item in items)
+    payload = {
+        "question": question,
+        "rows_in_view": len(items),
+        "category_counts": {name: counts[name] for name in ("Critical", "High", "Medium", "Low")},
+        "sample": [_compact_posting(item, columns) for item in ranked],
+    }
+    key = cache_key(payload, model, language, kind="queue_ask")
+    if cache is not None:
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+    if client is None:
+        if not api_key:
+            raise ValueError("No OpenAI API key")
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key, timeout=60, max_retries=2)
+    system = QUEUE_ASK_PROMPT
+    if language != "English":
+        system += f"\nWrite the answer in {language}."
+    messages = [{"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+    response = client.chat.completions.create(model=model, temperature=0, messages=messages)
+    answer = (response.choices[0].message.content or "").strip()
+    result = {"answer": answer, "model": model, "question": question, "rows": len(items)}
+    if cache is not None:
+        cache.put(key, result)
+    return result

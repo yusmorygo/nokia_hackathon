@@ -126,6 +126,47 @@ def test_explain_case_calls_api_only_on_demand(tmp_path, finding):
     assert len(client.calls) == 1
 
 
+def test_explain_posting_uses_risk_parts_and_caches(tmp_path):
+    import transaction_risk
+    item = transaction_risk.score_all(ic_lines(SCENARIO))[0]
+    cache = ai_review.AiCache(tmp_path / "posting_cache.json")
+    answer = json.dumps({
+        "why": "Ageing and amount push this posting into Critical.",
+        "check": "Open the document and confirm clearing.",
+    })
+    client = FakeClient(answer)
+    columns = ["Amount", "Currency", "Posting date", "Text"]
+    first = ai_review.explain_posting(item, columns, FAKE_KEY, cache, "test-model",
+                                      language="English", client=client)
+    assert first["why"]
+    assert first["check"] == "Open the document and confirm clearing."
+    assert client.calls[0]["response_format"]["json_schema"]["name"] == "posting_explain"
+    payload = json.loads(client.calls[0]["messages"][1]["content"])
+    assert payload["score"] == item.score
+    assert "parts" in payload
+    again = ai_review.explain_posting(item, columns, FAKE_KEY, cache, "test-model",
+                                      language="English", client=client)
+    assert again["why"] == first["why"]
+    assert len(client.calls) == 1
+
+
+def test_ask_about_queue_answers_and_caches(tmp_path):
+    import transaction_risk
+    items = transaction_risk.score_all(ic_lines(SCENARIO))
+    cache = ai_review.AiCache(tmp_path / "queue_cache.json")
+    client = FakeClient("Start with the Critical rows this week.")
+    first = ai_review.ask_about_queue(
+        items, "What should we open first?", FAKE_KEY, cache, "m", client=client)
+    assert "Critical" in first["answer"]
+    assert first["rows"] == len(items)
+    payload = json.loads(client.calls[0]["messages"][1]["content"])
+    assert payload["question"] == "What should we open first?"
+    assert payload["rows_in_view"] == len(items)
+    ai_review.ask_about_queue(
+        items, "What should we open first?", FAKE_KEY, cache, "m", client=client)
+    assert len(client.calls) == 1
+
+
 def test_answer_language_instruction(finding):
     client = FakeClient(GOOD_ANSWER)
     ai_review.ask_model({"x": 1}, FAKE_KEY, "m", "Russian", client)
