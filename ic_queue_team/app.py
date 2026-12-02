@@ -232,13 +232,18 @@ def render_queue(findings, tab_key, report_findings=None):
     else:
         toolbar[0].caption("Nothing is listed in this view. The Excel file still includes "
                            "every case in the current filters, including reviewed ones.")
+    def build_review_workbook():
+        # Runs on click, so "Downloaded at" is this computer's clock at that moment.
+        return review_export.to_xlsx(review_export.report_rows(
+            report_findings, latest, ai_answers, checks))
+
     toolbar[1].download_button(
         review_export.BUTTON_LABEL,
-        data=review_export.to_xlsx(review_export.report_rows(
-            report_findings, latest, ai_answers, checks)),
+        data=build_review_workbook,
         file_name=review_export.XLSX_NAME,
         mime=review_export.XLSX_MIME,
-        help="Current working group, ERP and check filters. Cases that already have a decision are included.",
+        help="Built when you click, with this computer's local time. "
+             "Uses the current working group, ERP and check filters, and keeps decided cases.",
         key=f"review-xlsx-{tab_key}",
     )
     if not findings:

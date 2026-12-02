@@ -7,6 +7,7 @@ so Cyrillic and line breaks survive Excel.
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 from typing import List, Mapping, Optional, Sequence
 
@@ -132,18 +133,47 @@ def _write_comment(cell: Cell, comment: str) -> None:
     cell.alignment = Alignment(wrap_text=True, vertical="top")
 
 
-def to_xlsx(rows: Sequence[Mapping]) -> bytes:
-    """Workbook bytes. The comment column is text, including Cyrillic and line breaks."""
+def download_clock(moment: Optional[dt.datetime] = None) -> dt.datetime:
+    """Local time on this computer, to the second.
+
+    A naive value is read as this computer's zone. An aware value keeps its own
+    clock time, so a test can pin 21:10 without depending on where it runs.
+    """
+    if moment is None:
+        moment = dt.datetime.now().astimezone()
+    elif moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
+    return moment.replace(microsecond=0)
+
+
+def to_xlsx(rows: Sequence[Mapping], downloaded_at: Optional[dt.datetime] = None) -> bytes:
+    """Workbook bytes. The comment column is text, including Cyrillic and line breaks.
+
+    Row 1 is the download time in this computer's local clock. The file's
+    created/modified properties store that same instant in UTC, which Excel
+    shows back in the local zone.
+    """
+    local = download_clock(downloaded_at)
     workbook = Workbook()
+    utc = local.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    workbook.properties.created = utc
+    workbook.properties.modified = utc
+    workbook.properties.description = "Downloaded at " + local.strftime("%Y-%m-%d %H:%M:%S")
     sheet = workbook.active
     sheet.title = "Findings"
     bold = Font(bold=True)
+    label = sheet.cell(1, 1, "Downloaded at")
+    label.font = bold
+    stamp = sheet.cell(1, 2, local.strftime("%Y-%m-%d %H:%M:%S"))
+    stamp.number_format = "@"
+    stamp.data_type = "s"
+    header_row = 2
     for column, name in enumerate(REPORT_COLUMNS, start=1):
-        cell = sheet.cell(1, column, name)
+        cell = sheet.cell(header_row, column, name)
         cell.font = bold
 
     comment_column = REPORT_COLUMNS.index(COMMENT_COLUMN) + 1
-    for row_number, row in enumerate(rows, start=2):
+    for row_number, row in enumerate(rows, start=header_row + 1):
         for column, name in enumerate(REPORT_COLUMNS, start=1):
             if name == COMMENT_COLUMN:
                 continue
@@ -154,8 +184,10 @@ def to_xlsx(rows: Sequence[Mapping]) -> bytes:
         if "\n" in comment:
             sheet.row_dimensions[row_number].height = 15 * (comment.count("\n") + 1)
 
-    sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = sheet.dimensions
+    sheet.freeze_panes = "A3"
+    last_column = get_column_letter(len(REPORT_COLUMNS))
+    last_row = header_row + len(rows)
+    sheet.auto_filter.ref = f"A{header_row}:{last_column}{max(last_row, header_row)}"
     sheet.column_dimensions[get_column_letter(comment_column)].width = 42
     buffer = io.BytesIO()
     workbook.save(buffer)
