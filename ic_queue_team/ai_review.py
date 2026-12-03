@@ -18,7 +18,7 @@ DEFAULT_MODEL = "gpt-4o-mini"
 MAX_LINES = 8
 ASSESSMENTS = ("likely duplicate", "needs action", "likely legitimate", "unclear")
 CONFIDENCE = ("low", "medium", "high")
-LANGUAGES = ("Russian", "English")
+LANGUAGES = ("English",)
 # What the reviewer can record. Duplicates always stay with a person.
 VERDICT_FOR_ASSESSMENT = {
     "likely duplicate": "real duplicate",

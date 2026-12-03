@@ -272,7 +272,7 @@ def render_transaction(item, latest):
     with st.form(key=f"comment-{line['uid']}"):
         verdict = st.radio("Decision", rules.VERDICTS, horizontal=True, index=None,
                            key=f"verdict-{line['uid']}")
-        comment = st.text_area("Comment", placeholder="Сверено с документом",
+        comment = st.text_area("Comment", placeholder="Checked against supporting document",
                                key=f"text-{line['uid']}")
         if st.form_submit_button("Save decision"):
             if verdict is None:
@@ -472,11 +472,12 @@ else:
 api_key = typed_key.strip() or server_key
 ai_model = (st.sidebar.text_input("Model", os.environ.get("OPENAI_MODEL", ai_review.DEFAULT_MODEL)).strip()
             or ai_review.DEFAULT_MODEL)
-ai_language = st.sidebar.selectbox("AI answer language", ai_review.LANGUAGES)
+ai_language = "English"
 ai_columns = st.sidebar.multiselect(
     "Columns sent to the AI", list(ai_review.AI_COLUMNS), default=ai_review.DEFAULT_COLUMNS,
     help="Company, partner and user codes are left out by default.")
-st.sidebar.caption("Hackathon data: confirm with the mentor before sending it to an external AI.")
+st.sidebar.caption("AI answers in English. Hackathon data: confirm with the mentor before sending it "
+                   "to an external AI.")
 
 
 def explain_ready() -> bool:
