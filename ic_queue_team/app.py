@@ -166,13 +166,15 @@ def why_human_review(item) -> list[str]:
             bullets.append(f"**{part.name}** (+{part.points}/{part.ceiling}): {part.source}")
         elif part.needs_data:
             bullets.append(f"**{part.name}**: still needs {part.missing} (0 points so far)")
-    if item.score >= review_export.ATTENTION_SCORE:
-        bullets.insert(
-            0,
-            f"**Priority {item.category} · {item.score}/100** — Medium or higher, so a person "
-            f"should look at this posting.")
+    if item.category == "Critical":
+        lead = "highest priority — review this posting first."
+    elif item.category == "High":
+        lead = "high priority — a person should review this posting soon."
+    elif item.category == "Medium":
+        lead = "worth a person checking when capacity allows."
     else:
-        bullets.insert(0, f"**Priority {item.category} · {item.score}/100** — below the attention threshold.")
+        lead = "low priority — routine monitoring is enough."
+    bullets.insert(0, f"**Priority {item.category} · {item.score}/100** — {lead}")
     return bullets
 
 
@@ -245,10 +247,7 @@ def render_transaction(item, latest):
         "Valuated amount": st.column_config.NumberColumn(format=MONEY),
     })
 
-    explain_col, _ = st.columns([2, 3])
-    if explain_col.button("Explain why a person should check this",
-                          key=f"ask-one-{line['uid']}",
-                          disabled=not explain_ready()):
+    if st.button("Explain", key=f"ask-one-{line['uid']}", disabled=not explain_ready()):
         if not api_key:
             st.error("Set OPENAI_API_KEY in Streamlit Secrets or the environment.")
         else:
@@ -265,7 +264,7 @@ def render_transaction(item, latest):
         if explained.get("check"):
             st.markdown(f"**What to check:** {explained['check']}")
     elif not explain_ready():
-        st.caption("Set an OpenAI API key in the sidebar to get an AI explanation for this posting.")
+        st.caption("Set an OpenAI API key in the sidebar to use Explain.")
 
     st.markdown("### Comment")
     st.caption("Your name is Reviewer name on the left. The decision is stored on this Excel row.")
@@ -393,10 +392,6 @@ def render_investigation(items, latest):
     st.divider()
     render_queue_ai(shown)
 
-    with st.expander("Criteria the team still needs to confirm"):
-        for question in transaction_risk.TEAM_QUESTIONS:
-            st.markdown(f"- {question}")
-
 
 # ---------------------------------------------------------------- sidebar
 
@@ -476,8 +471,7 @@ ai_language = "English"
 ai_columns = st.sidebar.multiselect(
     "Columns sent to the AI", list(ai_review.AI_COLUMNS), default=ai_review.DEFAULT_COLUMNS,
     help="Company, partner and user codes are left out by default.")
-st.sidebar.caption("AI answers in English. Hackathon data: confirm with the mentor before sending it "
-                   "to an external AI.")
+st.sidebar.caption("AI answers in English.")
 
 
 def explain_ready() -> bool:
@@ -509,9 +503,8 @@ for level, text in st.session_state.pop("flash", []):
 
 counts = st.columns(4)
 counts[0].metric("Lines scored", f"{len(tx_items):,}")
-counts[1].metric("Needs attention (30+)", f"{attention_count:,}")
-counts[2].metric("Critical / High",
-                  f"{by_category['Critical'] + by_category['High']:,}")
+counts[1].metric("Critical", f"{by_category['Critical']:,}")
+counts[2].metric("Needs attention (30+)", f"{attention_count:,}")
 counts[3].metric("Decided (attention)", f"{decided_attention:,} / {attention_count:,}")
 
 VIEWS = ("Investigation Queue", "Decision log")
